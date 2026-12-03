@@ -6,6 +6,8 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from backend.schemas import (
     CategoryMetrics,
@@ -20,6 +22,7 @@ from backend.services.spatial import SpatialService
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 DB_PATH = ROOT_DIR / "data" / "processed" / "geopulse_solo.duckdb"
+FRONTEND_DIST = (ROOT_DIR / "frontend" / "dist").resolve()
 
 app = FastAPI(
     title="GeoPulse Surakarta API",
@@ -34,6 +37,7 @@ app.add_middleware(
         "http://127.0.0.1:5173",
         "http://localhost:4173",
         "http://127.0.0.1:4173",
+        "https://geopulse.thearinazs.my.id",
     ],
     allow_credentials=True,
     allow_methods=["*"],
@@ -89,3 +93,19 @@ def counterfactual(payload: CounterfactualRequest) -> CounterfactualResponse:
     if res is None:
         raise HTTPException(status_code=404, detail="No counterfactual candidate found within shift radius.")
     return res
+
+
+if (FRONTEND_DIST / "index.html").is_file():
+    assets_dir = FRONTEND_DIST / "assets"
+    if assets_dir.is_dir():
+        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="frontend-assets")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def serve_spa(full_path: str):
+        if full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="API endpoint not found.")
+        if full_path:
+            candidate = (FRONTEND_DIST / full_path).resolve()
+            if candidate.is_relative_to(FRONTEND_DIST) and candidate.is_file():
+                return FileResponse(candidate)
+        return FileResponse(FRONTEND_DIST / "index.html")

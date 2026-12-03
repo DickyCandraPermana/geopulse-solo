@@ -1,0 +1,14 @@
+.git
+.pytest_cache
+__pycache__
+*.pyc
+.venv
+venv
+data/raw
+frontend/node_modules
+frontend/dist
+frontend/.vite
+*.tsbuildinfo
+*.log
+.env
+.env.*
