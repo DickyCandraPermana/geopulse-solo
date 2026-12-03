@@ -4,6 +4,7 @@ export type RiskFilterType = "all" | "low" | "moderate" | "high";
 export interface CategoryMetrics {
   category: CategoryType;
   label: string;
+  champion_model: string;
   roc_auc: number;
   pr_auc: number;
   ndcg_at_10: number;
@@ -20,6 +21,7 @@ export interface HexCellSummary {
   zone_name: string;
   lat: number;
   lon: number;
+  est_population: number;
   target_count: number;
   total_pois: number;
   road_segments: number;
@@ -74,6 +76,9 @@ export interface InspectResponse {
   food_non_target: number;
   retail_count: number;
   office_health_count: number;
+  est_population: number;
+  kos_dorm_count: number;
+  dist_campus_km: number;
   building_count: number;
   res_buildings: number;
   comm_buildings: number;

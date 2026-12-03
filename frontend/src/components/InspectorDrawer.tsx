@@ -5,6 +5,7 @@ import {
   Check,
   Compass,
   Copy,
+  ExternalLink,
   Flame,
   Loader2,
   MapPin,
@@ -12,10 +13,12 @@ import {
   ShieldAlert,
   Store,
   TrendingUp,
+  Users,
   X,
 } from "lucide-react";
 import {
   BRAND,
+  buildGoogleMapsSearchUrl,
   buildSingleWhatsappSummary,
   formatDecisionStatus,
 } from "../config/brand";
@@ -295,9 +298,13 @@ export function InspectorDrawer({
           {/* Business Context Cards */}
           <div className="grid grid-cols-2 gap-2 text-[11px]">
             <div className="rounded-xl border border-slate-200 bg-white p-2.5 shadow-2xs dark:border-slate-800 dark:bg-slate-900/60">
-              <div className="text-slate-500 dark:text-slate-400">Saingan Sejenis</div>
+              <div className="flex items-center gap-1 text-slate-500 dark:text-slate-400">
+                <Users className="h-3 w-3 text-teal-600 dark:text-teal-400" aria-hidden="true" />
+                Perkiraan Penduduk
+              </div>
               <div className="mt-0.5 font-semibold text-slate-900 dark:text-white tabular-nums">
-                {inspection.target_count} di sini · {inspection.comp_count_1km_lto} dlm 1 km
+                {inspection.est_population.toLocaleString("id-ID")} jiwa ({inspection.kos_dorm_count}{" "}
+                kos)
               </div>
             </div>
             <div className="rounded-xl border border-slate-200 bg-white p-2.5 shadow-2xs dark:border-slate-800 dark:bg-slate-900/60">
@@ -310,16 +317,15 @@ export function InspectorDrawer({
               </div>
             </div>
             <div className="rounded-xl border border-slate-200 bg-white p-2.5 shadow-2xs dark:border-slate-800 dark:bg-slate-900/60">
-              <div className="text-slate-500 dark:text-slate-400">Akses Jalan</div>
+              <div className="text-slate-500 dark:text-slate-400">Saingan Sejenis</div>
               <div className="mt-0.5 font-semibold text-slate-900 dark:text-white tabular-nums">
-                {inspection.road_segments} ruas ({inspection.major_roads} jalan utama)
+                {inspection.target_count} di sini · {inspection.comp_count_1km_lto} dlm 1 km
               </div>
             </div>
             <div className="rounded-xl border border-slate-200 bg-white p-2.5 shadow-2xs dark:border-slate-800 dark:bg-slate-900/60">
-              <div className="text-slate-500 dark:text-slate-400">Pusat Keramaian</div>
+              <div className="text-slate-500 dark:text-slate-400">Pusat Keramaian &amp; Akses</div>
               <div className="mt-0.5 font-semibold text-slate-900 dark:text-white tabular-nums">
-                {inspection.edu_count} sekolah · {inspection.food_non_target} kuliner ·{" "}
-                {inspection.retail_count} toko
+                {inspection.edu_count} sekolah · {inspection.major_roads} jln utama
               </div>
             </div>
           </div>
@@ -330,12 +336,23 @@ export function InspectorDrawer({
             baseValue={inspection.shap_base_value}
           />
 
-          {/* Nearby POIs */}
+          {/* Nearby POIs + Live Google Maps Verification Link */}
           <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs dark:border-slate-800 dark:bg-slate-900/60">
-            <h4 className="mb-2 flex items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-slate-200">
-              <Store className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400" aria-hidden="true" />
-              Tempat &amp; Saingan Terdekat
-            </h4>
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <h4 className="flex items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-slate-200">
+                <Store className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400" aria-hidden="true" />
+                Tempat &amp; Saingan Terdekat
+              </h4>
+              <a
+                href={buildGoogleMapsSearchUrl(inspection.category, inspection.lat, inspection.lon)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="no-print inline-flex items-center gap-1 rounded-lg bg-teal-50 px-2 py-1 text-[10px] font-bold text-teal-700 ring-1 ring-teal-200 hover:bg-teal-100 dark:bg-teal-500/15 dark:text-teal-300 dark:ring-teal-500/30 transition"
+              >
+                <span>Cek di Google Maps</span>
+                <ExternalLink className="h-2.5 w-2.5" aria-hidden="true" />
+              </a>
+            </div>
             {inspection.nearby_pois.length === 0 ? (
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
                 Belum ada tempat tercatat di sekitar titik ini.

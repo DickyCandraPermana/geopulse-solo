@@ -90,7 +90,7 @@ def test_counterfactual_reduces_risk_and_improves_market_share():
 def test_benchmarks_boundary_and_404_contracts():
     bm = client.get("/api/v1/benchmarks?category=laundry")
     assert bm.status_code == 200
-    assert len(bm.json()) == 6
+    assert len(bm.json()) == 7
 
     bnd = client.get("/api/v1/boundary")
     assert bnd.status_code == 200
