@@ -8,6 +8,7 @@ export interface CategoryMetrics {
   pr_auc: number;
   ndcg_at_10: number;
   morans_i: number;
+  morans_p_value: number;
   n_cells: number;
   n_positive: number;
   overture_release: string;
@@ -24,6 +25,7 @@ export interface HexCellSummary {
   road_segments: number;
   suitability_score: number;
   cannibalization_risk: number;
+  post_entry_market_share: number;
   net_feasibility: number;
   decision_status: string;
 }
@@ -61,6 +63,8 @@ export interface InspectResponse {
   lon: number;
   suitability_score: number;
   cannibalization_risk: number;
+  post_entry_market_share: number;
+  captured_demand_post_entry: number;
   net_feasibility: number;
   decision_status: string;
   target_count: number;
@@ -69,9 +73,15 @@ export interface InspectResponse {
   edu_count: number;
   food_non_target: number;
   retail_count: number;
+  office_health_count: number;
+  building_count: number;
+  res_buildings: number;
+  comm_buildings: number;
+  building_coverage: number;
   road_segments: number;
   major_roads: number;
-  oneway_ratio: number;
+  residential_roads: number;
+  restricted_road_ratio: number;
   huff_comp_index_lto: number;
   demand_pull_2km: number;
   supply_demand_ratio: number;
@@ -87,6 +97,7 @@ export interface CounterfactualCellSummary {
   lon: number;
   suitability_score: number;
   cannibalization_risk: number;
+  post_entry_market_share: number;
   net_feasibility: number;
   decision_status: string;
 }
@@ -106,5 +117,36 @@ export interface CounterfactualResponse {
   est_travel_min: number;
   net_gain: number;
   risk_reduction: number;
-  top_shap_deltas: ShapDeltaItem[];
+  market_share_gain: number;
+  captured_demand_gain_pct: number;
+  is_already_optimal: boolean;
+  top_shap_deltas: listOrArray<ShapDeltaItem>;
+}
+
+type listOrArray<T> = T[];
+
+export interface ModelBenchmark {
+  category: CategoryType;
+  model_name: string;
+  feature_set: string;
+  roc_auc: number;
+  pr_auc: number;
+  ndcg_at_10: number;
+  brier_score: number;
+  morans_i: number;
+}
+
+export interface BoundaryResponse {
+  name: string;
+  area_km2: number;
+  geojson: Record<string, unknown>;
+}
+
+export interface SearchResultItem {
+  kind: "zone" | "poi";
+  label: string;
+  sublabel: string;
+  h3_id: string;
+  lat: number;
+  lon: number;
 }

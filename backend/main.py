@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Optional
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -10,6 +12,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend.schemas import (
+    BoundaryResponse,
     CategoryMetrics,
     CategoryType,
     CounterfactualRequest,
@@ -17,6 +20,8 @@ from backend.schemas import (
     HealthResponse,
     HexgridResponse,
     InspectResponse,
+    ModelBenchmark,
+    SearchResultItem,
 )
 from backend.services.spatial import SpatialService
 
@@ -24,10 +29,20 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 DB_PATH = ROOT_DIR / "data" / "processed" / "geopulse_solo.duckdb"
 FRONTEND_DIST = (ROOT_DIR / "frontend" / "dist").resolve()
 
+service = SpatialService(DB_PATH)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    yield
+    service.close()
+
+
 app = FastAPI(
     title="GeoPulse Surakarta API",
-    description="Uber H3 Spatial Suitability, Cannibalization Risk & TreeSHAP Counterfactual API",
-    version="0.1.0",
+    description="Uber H3 Spatial Suitability, True Huff Cannibalization & OOF TreeSHAP Counterfactual API",
+    version="0.2.0",
+    lifespan=lifespan,
 )
 
 app.add_middleware(
@@ -37,14 +52,13 @@ app.add_middleware(
         "http://127.0.0.1:5173",
         "http://localhost:4173",
         "http://127.0.0.1:4173",
+        "https://lokapas.thearinazs.my.id",
         "https://geopulse.thearinazs.my.id",
     ],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-service = SpatialService(DB_PATH)
 
 
 @app.get("/api/v1/health", response_model=HealthResponse)
@@ -61,6 +75,27 @@ def health() -> HealthResponse:
 @app.get("/api/v1/categories", response_model=list[CategoryMetrics])
 def categories() -> list[CategoryMetrics]:
     return service.get_categories_metrics()
+
+
+@app.get("/api/v1/benchmarks", response_model=list[ModelBenchmark])
+def benchmarks(category: Optional[CategoryType] = Query(default=None)) -> list[ModelBenchmark]:
+    return service.get_benchmarks(category=category)
+
+
+@app.get("/api/v1/boundary", response_model=BoundaryResponse)
+def boundary() -> BoundaryResponse:
+    res = service.get_boundary()
+    if res is None:
+        raise HTTPException(status_code=404, detail="Administrative boundary not loaded.")
+    return res
+
+
+@app.get("/api/v1/search", response_model=list[SearchResultItem])
+def search(
+    q: str = Query(default="", max_length=100),
+    limit: int = Query(default=8, ge=1, le=20),
+) -> list[SearchResultItem]:
+    return service.search_locations(query=q, limit=limit)
 
 
 @app.get("/api/v1/hexgrid", response_model=HexgridResponse)

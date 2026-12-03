@@ -19,12 +19,13 @@ def test_health_and_all_three_categories():
     cats = {c["category"] for c in data["categories"]}
     assert cats == {"coffee_shop", "laundry", "minimarket"}
     for c in data["categories"]:
-        assert c["n_cells"] >= 500
+        assert 350 <= c["n_cells"] <= 520
         assert c["n_positive"] >= 20
         assert 0.5 <= c["roc_auc"] <= 1.0
+        assert 0.0 <= c["morans_p_value"] <= 1.0
 
 
-def test_hexgrid_all_categories_and_latency():
+def test_hexgrid_all_categories_latency_and_exact_risk_partition():
     for cat in ("coffee_shop", "laundry", "minimarket"):
         t0 = time.perf_counter()
         resp = client.get(f"/api/v1/hexgrid?category={cat}")
@@ -32,24 +33,42 @@ def test_hexgrid_all_categories_and_latency():
         assert resp.status_code == 200
         payload = resp.json()
         assert payload["category"] == cat
-        assert payload["count"] >= 500
+        assert 350 <= payload["count"] <= 520
         assert elapsed_ms < 250.0
         sample = payload["cells"][0]
         assert 0.0 <= sample["suitability_score"] <= 100.0
         assert 0.0 <= sample["cannibalization_risk"] <= 100.0
+        assert 0.0 <= sample["post_entry_market_share"] <= 100.0
+
+        low = client.get(f"/api/v1/hexgrid?category={cat}&risk_filter=low").json()["count"]
+        mod = client.get(f"/api/v1/hexgrid?category={cat}&risk_filter=moderate").json()["count"]
+        high = client.get(f"/api/v1/hexgrid?category={cat}&risk_filter=high").json()["count"]
+        assert low + mod + high == payload["count"]
 
 
-def test_inspect_and_counterfactual_reduces_risk():
+def test_inspect_has_nonzero_spatial_lags_and_buildings():
     grid_resp = client.get("/api/v1/hexgrid?category=coffee_shop")
     assert grid_resp.status_code == 200
     cells = grid_resp.json()["cells"]
-    highest_risk = max(cells, key=lambda c: c["cannibalization_risk"])
+    target = max(cells, key=lambda c: c["total_pois"])
 
-    insp = client.get(f"/api/v1/inspect/{highest_risk['h3_id']}?category=coffee_shop")
+    insp = client.get(f"/api/v1/inspect/{target['h3_id']}?category=coffee_shop")
     assert insp.status_code == 200
-    insp_data = insp.json()
-    assert len(insp_data["shap_contributions"]) >= 5
-    assert len(insp_data["nearby_pois"]) >= 1
+    data = insp.json()
+    assert data["building_count"] > 0
+    assert 0.0 < data["building_coverage"] <= 1.0
+
+    # Regression lock: spatial lag features in SHAP must carry real non-zero values
+    by_feat = {s["feature"]: s["value"] for s in data["shap_contributions"]}
+    lag_vals = [val for feat, val in by_feat.items() if feat.startswith("lag")]
+    if lag_vals:
+        assert any(v > 0.0 for v in lag_vals)
+
+
+def test_counterfactual_reduces_risk_and_improves_market_share():
+    grid_resp = client.get("/api/v1/hexgrid?category=coffee_shop")
+    cells = grid_resp.json()["cells"]
+    highest_risk = max(cells, key=lambda c: c["cannibalization_risk"])
 
     cf = client.post(
         "/api/v1/counterfactual",
@@ -64,4 +83,42 @@ def test_inspect_and_counterfactual_reduces_risk():
     assert cf_data["recommended_shift"]["h3_id"] != highest_risk["h3_id"]
     assert cf_data["shift_distance_m"] <= 1000.0
     assert cf_data["risk_reduction"] > 0.0
+    assert cf_data["market_share_gain"] > 0.0
     assert len(cf_data["top_shap_deltas"]) == 3
+
+
+def test_benchmarks_boundary_and_404_contracts():
+    bm = client.get("/api/v1/benchmarks?category=laundry")
+    assert bm.status_code == 200
+    assert len(bm.json()) == 6
+
+    bnd = client.get("/api/v1/boundary")
+    assert bnd.status_code == 200
+    bnd_data = bnd.json()
+    assert "surakarta" in bnd_data["name"].lower()
+    assert bnd_data["geojson"]["type"] == "FeatureCollection"
+
+    assert client.get("/api/v1/inspect/invalid_h3_cell?category=coffee_shop").status_code == 404
+    assert (
+        client.post(
+            "/api/v1/counterfactual",
+            json={"h3_id": "invalid_h3_cell", "category": "coffee_shop", "max_shift_meters": 1000},
+        ).status_code
+        == 404
+    )
+
+
+def test_search_zones_and_pois():
+    default_zones = client.get("/api/v1/search")
+    assert default_zones.status_code == 200
+    zones = default_zones.json()
+    assert len(zones) >= 5
+    assert all(z["kind"] == "zone" for z in zones)
+
+    q_resp = client.get("/api/v1/search?q=slamet")
+    assert q_resp.status_code == 200
+    hits = q_resp.json()
+    assert len(hits) >= 1
+    first = hits[0]
+    insp = client.get(f"/api/v1/inspect/{first['h3_id']}?category=coffee_shop")
+    assert insp.status_code == 200

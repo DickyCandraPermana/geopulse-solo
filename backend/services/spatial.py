@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import threading
 from pathlib import Path
 from typing import Optional
 
@@ -11,13 +12,16 @@ import duckdb
 import h3
 
 from backend.schemas import (
+    BoundaryResponse,
     CategoryMetrics,
     CategoryType,
     CounterfactualCellSummary,
     CounterfactualResponse,
     HexCellSummary,
     InspectResponse,
+    ModelBenchmark,
     NearbyPoi,
+    SearchResultItem,
     ShapContribution,
     ShapDeltaItem,
 )
@@ -28,21 +32,48 @@ CATEGORY_LABELS: dict[str, str] = {
     "minimarket": "Minimarket & Ritel",
 }
 
+SUITABILITY_FEATURES: list[str] = [
+    "non_target_pois",
+    "edu",
+    "food_non_target",
+    "retail",
+    "office_health",
+    "building_count",
+    "res_buildings",
+    "comm_buildings",
+    "building_coverage",
+    "road_segments",
+    "major_roads",
+    "residential_roads",
+    "restricted_road_ratio",
+    "demand_pull_2km",
+    "lag1_non_target_pois",
+    "lag1_road_segments",
+    "lag1_building_area",
+    "lag2_non_target_pois",
+    "lag2_res_buildings",
+]
+
 FEATURE_LABELS: dict[str, str] = {
     "non_target_pois": "Kepadatan POI Sekitar (Non-Kompetitor)",
     "edu": "Klaster Kampus & Sekolah",
     "food_non_target": "Aglomerasi Kuliner Sekitar",
     "retail": "Aktivitas Ritel Sekitar",
+    "office_health": "Perkantoran, Bank & Fasilitas Kesehatan",
+    "building_count": "Jumlah Tapak Bangunan (Overture)",
+    "res_buildings": "Bangunan Hunian / Kos (20–160 m²)",
+    "comm_buildings": "Bangunan Komersial / Besar (≥250 m²)",
+    "building_coverage": "Rasio Tutupan Bangunan (BCR)",
     "road_segments": "Kepadatan Jaringan Jalan",
     "major_roads": "Akses Jalan Arteri / Kolektor",
-    "oneway_ratio": "Rasio Pembatasan / Satu Arah",
-    "huff_comp_index_lto": "Indeks Tekanan Kompetitor (Huff)",
-    "comp_count_1km_lto": "Jumlah Kompetitor (Radius 1 km)",
-    "demand_pull_2km": "Tarikan Demand (Radius 2 km)",
-    "supply_demand_ratio": "Rasio Suplai vs Demand",
+    "residential_roads": "Jalan Lingkungan & Permukiman",
+    "restricted_road_ratio": "Rasio Segmen Jalan Terbatas",
+    "demand_pull_2km": "Tarikan Demand Eksogen (Radius 2 km)",
     "lag1_non_target_pois": "Spillover POI Tetangga (Ring-1)",
     "lag1_road_segments": "Konektivitas Jalan Tetangga (Ring-1)",
+    "lag1_building_area": "Luas Bangunan Tetangga (Ring-1)",
     "lag2_non_target_pois": "Spillover POI Kawasan (Ring-2)",
+    "lag2_res_buildings": "Kepadatan Hunian Kawasan (Ring-2)",
 }
 
 
@@ -65,18 +96,39 @@ def haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     return 2.0 * r * math.asin(math.sqrt(min(1.0, max(0.0, a))))
 
 
+def _format_feature_val(feat: str, val: float) -> str:
+    if feat in ("building_coverage", "restricted_road_ratio"):
+        return f"{val * 100:.1f}%"
+    if feat in ("demand_pull_2km", "lag1_building_area"):
+        return f"{val:,.0f}"
+    if val == int(val):
+        return f"{int(val)}"
+    return f"{val:.1f}"
+
+
 class SpatialService:
     def __init__(self, db_path: Path):
         self.db_path = db_path
+        self._lock = threading.Lock()
+        self._con: Optional[duckdb.DuckDBPyConnection] = None
 
-    def _connect(self) -> duckdb.DuckDBPyConnection:
-        return duckdb.connect(str(self.db_path), read_only=True)
+    def _cursor(self) -> duckdb.DuckDBPyConnection:
+        with self._lock:
+            if self._con is None:
+                self._con = duckdb.connect(str(self.db_path), read_only=True)
+            return self._con.cursor()
+
+    def close(self) -> None:
+        with self._lock:
+            if self._con is not None:
+                self._con.close()
+                self._con = None
 
     def get_categories_metrics(self) -> list[CategoryMetrics]:
-        with self._connect() as con:
-            rows = con.execute(
+        with self._cursor() as cur:
+            rows = cur.execute(
                 """
-                SELECT category, roc_auc, pr_auc, ndcg_at_10, morans_i,
+                SELECT category, roc_auc, pr_auc, ndcg_at_10, morans_i, morans_p_value,
                        n_cells, n_positive, overture_release, updated_at
                 FROM model_metrics
                 ORDER BY CASE category
@@ -93,29 +145,142 @@ class SpatialService:
                 pr_auc=float(r[2]),
                 ndcg_at_10=float(r[3]),
                 morans_i=float(r[4]),
-                n_cells=int(r[5]),
-                n_positive=int(r[6]),
-                overture_release=str(r[7]),
-                updated_at=str(r[8]),
+                morans_p_value=float(r[5]),
+                n_cells=int(r[6]),
+                n_positive=int(r[7]),
+                overture_release=str(r[8]),
+                updated_at=str(r[9]),
             )
             for r in rows
         ]
+
+    def get_benchmarks(self, category: Optional[CategoryType] = None) -> list[ModelBenchmark]:
+        where_clause = "WHERE category = ?" if category else ""
+        params = [category] if category else []
+        with self._cursor() as cur:
+            rows = cur.execute(
+                f"""
+                SELECT category, model_name, feature_set, roc_auc, pr_auc,
+                       ndcg_at_10, brier_score, morans_i
+                FROM model_benchmarks
+                {where_clause}
+                ORDER BY CASE category
+                    WHEN 'coffee_shop' THEN 1
+                    WHEN 'laundry' THEN 2
+                    ELSE 3 END, roc_auc DESC
+                """,
+                params,
+            ).fetchall()
+        return [
+            ModelBenchmark(
+                category=r[0],
+                model_name=str(r[1]),
+                feature_set=str(r[2]),
+                roc_auc=float(r[3]),
+                pr_auc=float(r[4]),
+                ndcg_at_10=float(r[5]),
+                brier_score=float(r[6]),
+                morans_i=float(r[7]),
+            )
+            for r in rows
+        ]
+
+    def get_boundary(self) -> Optional[BoundaryResponse]:
+        with self._cursor() as cur:
+            row = cur.execute("SELECT name, area_km2, geojson FROM admin_boundary LIMIT 1").fetchone()
+        if not row:
+            return None
+        return BoundaryResponse(
+            name=str(row[0]),
+            area_km2=float(row[1]),
+            geojson=json.loads(str(row[2])),
+        )
+
+    def search_locations(self, query: str = "", limit: int = 8) -> list[SearchResultItem]:
+        q = query.strip().lower()
+        results: list[SearchResultItem] = []
+
+        with self._cursor() as cur:
+            zone_rows = cur.execute(
+                """
+                SELECT zone_name, h3_id, lat, lon
+                FROM (
+                    SELECT zone_name, h3_id, lat, lon,
+                           ROW_NUMBER() OVER (PARTITION BY zone_name ORDER BY total_pois DESC, road_segments DESC) AS rn
+                    FROM h3_cells
+                ) t
+                WHERE rn = 1
+                ORDER BY zone_name
+                """
+            ).fetchall()
+
+            for zname, h3_id, lat, lon in zone_rows:
+                if len(q) < 2 or q in str(zname).lower():
+                    results.append(
+                        SearchResultItem(
+                            kind="zone",
+                            label=str(zname),
+                            sublabel="Kawasan di Kota Solo",
+                            h3_id=str(h3_id),
+                            lat=float(lat),
+                            lon=float(lon),
+                        )
+                    )
+
+            if len(q) >= 2 and len(results) < limit:
+                like_pat = f"%{q}%"
+                prefix_pat = f"{q}%"
+                poi_rows = cur.execute(
+                    """
+                    SELECT p.name, p.taxonomy_primary, p.basic_category, c.zone_name, c.h3_id, c.lat, c.lon
+                    FROM poi_entities p
+                    JOIN h3_cells c ON c.h3_id = p.h3_id
+                    WHERE p.name != '' AND LOWER(p.name) LIKE ?
+                    ORDER BY CASE WHEN LOWER(p.name) LIKE ? THEN 0 ELSE 1 END,
+                             p.confidence DESC
+                    LIMIT ?
+                    """,
+                    [like_pat, prefix_pat, limit * 3],
+                ).fetchall()
+
+                seen: set[tuple[str, str]] = set()
+                for pname, tax, bc, zname, h3_id, lat, lon in poi_rows:
+                    key = (str(pname).lower(), str(h3_id))
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    cat_txt = str(tax or bc or "Tempat").replace("_", " ")
+                    results.append(
+                        SearchResultItem(
+                            kind="poi",
+                            label=str(pname),
+                            sublabel=f"{cat_txt} · {zname}",
+                            h3_id=str(h3_id),
+                            lat=float(lat),
+                            lon=float(lon),
+                        )
+                    )
+                    if len(results) >= limit:
+                        break
+
+        return results[:limit]
 
     def get_hexgrid(self, category: CategoryType, risk_filter: str = "all") -> list[HexCellSummary]:
         where_extra = ""
         if risk_filter == "low":
             where_extra = "AND p.cannibalization_risk < 35.0"
         elif risk_filter == "moderate":
-            where_extra = "AND p.cannibalization_risk >= 35.0 AND p.cannibalization_risk <= 65.0"
+            where_extra = "AND p.cannibalization_risk >= 35.0 AND p.cannibalization_risk < 65.0"
         elif risk_filter == "high":
-            where_extra = "AND p.cannibalization_risk > 65.0"
+            where_extra = "AND p.cannibalization_risk >= 65.0"
 
-        with self._connect() as con:
-            rows = con.execute(
+        with self._cursor() as cur:
+            rows = cur.execute(
                 f"""
                 SELECT c.h3_id, c.zone_name, c.lat, c.lon,
                        p.target_count, c.total_pois, c.road_segments,
-                       p.suitability_score, p.cannibalization_risk, p.net_feasibility
+                       p.suitability_score, p.cannibalization_risk,
+                       p.post_entry_market_share, p.net_feasibility
                 FROM cell_predictions p
                 JOIN h3_cells c ON c.h3_id = p.h3_id
                 WHERE p.category = ? {where_extra}
@@ -135,35 +300,42 @@ class SpatialService:
                 road_segments=int(r[6]),
                 suitability_score=float(r[7]),
                 cannibalization_risk=float(r[8]),
-                net_feasibility=float(r[9]),
+                post_entry_market_share=float(r[9]),
+                net_feasibility=float(r[10]),
                 decision_status=decision_status(float(r[7]), float(r[8])),
             )
             for r in rows
         ]
 
     def inspect_cell(self, h3_id: str, category: CategoryType) -> Optional[InspectResponse]:
-        with self._connect() as con:
-            row = con.execute(
-                """
+        if not h3.is_valid_cell(h3_id):
+            return None
+        feat_sql = ", ".join(f"p.{col}" for col in SUITABILITY_FEATURES)
+        with self._cursor() as cur:
+            rel = cur.execute(
+                f"""
                 SELECT c.h3_id, p.category, c.zone_name, c.lat, c.lon,
-                       p.suitability_score, p.cannibalization_risk, p.net_feasibility,
-                       p.target_count, p.comp_count_1km_lto, p.non_target_pois,
-                       p.edu, p.food_non_target, p.retail,
-                       p.road_segments, p.major_roads, p.oneway_ratio,
-                       p.huff_comp_index_lto, p.demand_pull_2km, p.supply_demand_ratio,
-                       p.shap_base_value, p.shap_json
+                       p.suitability_score, p.cannibalization_risk, p.post_entry_market_share,
+                       p.captured_demand_post_entry, p.net_feasibility,
+                       p.target_count, p.comp_count_1km_lto, p.huff_comp_index_lto,
+                       p.supply_demand_ratio, p.shap_base_value, p.shap_json,
+                       {feat_sql}
                 FROM cell_predictions p
                 JOIN h3_cells c ON c.h3_id = p.h3_id
                 WHERE p.h3_id = ? AND p.category = ?
                 """,
                 [h3_id, category],
-            ).fetchone()
-            if not row:
+            )
+            cols = [desc[0] for desc in rel.description]
+            row_tuple = rel.fetchone()
+            if not row_tuple:
                 return None
+
+            row = dict(zip(cols, row_tuple))
 
             ring_cells = list(h3.grid_disk(h3_id, 2))
             placeholders = ",".join(["?"] * len(ring_cells))
-            poi_rows = con.execute(
+            poi_rows = cur.execute(
                 f"""
                 SELECT poi_id, name, basic_category, taxonomy_primary, category_tags,
                        demand_group, confidence, lat, lon
@@ -175,34 +347,22 @@ class SpatialService:
                 ring_cells,
             ).fetchall()
 
-        feat_values = {
-            "non_target_pois": float(row[10]),
-            "edu": float(row[11]),
-            "food_non_target": float(row[12]),
-            "retail": float(row[13]),
-            "road_segments": float(row[14]),
-            "major_roads": float(row[15]),
-            "oneway_ratio": float(row[16]),
-            "huff_comp_index_lto": float(row[17]),
-            "comp_count_1km_lto": float(row[9]),
-            "demand_pull_2km": float(row[18]),
-            "supply_demand_ratio": float(row[19]),
-        }
-        shap_dict: dict[str, float] = json.loads(row[21])
+        shap_dict: dict[str, float] = json.loads(str(row["shap_json"]))
         shap_items = []
         for feat, sval in shap_dict.items():
+            fval = float(row.get(feat, 0.0))
             shap_items.append(
                 ShapContribution(
                     feature=feat,
                     label=FEATURE_LABELS.get(feat, feat),
-                    value=round(feat_values.get(feat, 0.0), 3),
+                    value=round(fval, 4),
                     shap_value=round(float(sval), 4),
                     direction="positive" if sval >= 0 else "negative",
                 )
             )
         shap_items.sort(key=lambda item: abs(item.shap_value), reverse=True)
 
-        clat, clon = float(row[3]), float(row[4])
+        clat, clon = float(row["lat"]), float(row["lon"])
         competitors: list[NearbyPoi] = []
         demands: list[NearbyPoi] = []
         for pr in poi_rows:
@@ -228,30 +388,39 @@ class SpatialService:
         demands.sort(key=lambda x: x.distance_m)
         nearby = competitors[:8] + demands[:10]
 
-        suit, risk = float(row[5]), float(row[6])
+        suit = float(row["suitability_score"])
+        risk = float(row["cannibalization_risk"])
         return InspectResponse(
-            h3_id=row[0],
-            category=row[1],
-            zone_name=row[2],
+            h3_id=str(row["h3_id"]),
+            category=row["category"],
+            zone_name=str(row["zone_name"]),
             lat=clat,
             lon=clon,
             suitability_score=suit,
             cannibalization_risk=risk,
-            net_feasibility=float(row[7]),
+            post_entry_market_share=float(row["post_entry_market_share"]),
+            captured_demand_post_entry=round(float(row["captured_demand_post_entry"]), 2),
+            net_feasibility=float(row["net_feasibility"]),
             decision_status=decision_status(suit, risk),
-            target_count=int(row[8]),
-            comp_count_1km_lto=int(row[9]),
-            non_target_pois=int(row[10]),
-            edu_count=int(row[11]),
-            food_non_target=int(row[12]),
-            retail_count=int(row[13]),
-            road_segments=int(row[14]),
-            major_roads=int(row[15]),
-            oneway_ratio=round(float(row[16]), 3),
-            huff_comp_index_lto=round(float(row[17]), 3),
-            demand_pull_2km=round(float(row[18]), 2),
-            supply_demand_ratio=round(float(row[19]), 4),
-            shap_base_value=float(row[20]),
+            target_count=int(row["target_count"]),
+            comp_count_1km_lto=int(row["comp_count_1km_lto"]),
+            non_target_pois=int(row["non_target_pois"]),
+            edu_count=int(row["edu"]),
+            food_non_target=int(row["food_non_target"]),
+            retail_count=int(row["retail"]),
+            office_health_count=int(row["office_health"]),
+            building_count=int(row["building_count"]),
+            res_buildings=int(row["res_buildings"]),
+            comm_buildings=int(row["comm_buildings"]),
+            building_coverage=round(float(row["building_coverage"]), 4),
+            road_segments=int(row["road_segments"]),
+            major_roads=int(row["major_roads"]),
+            residential_roads=int(row["residential_roads"]),
+            restricted_road_ratio=round(float(row["restricted_road_ratio"]), 3),
+            huff_comp_index_lto=round(float(row["huff_comp_index_lto"]), 3),
+            demand_pull_2km=round(float(row["demand_pull_2km"]), 2),
+            supply_demand_ratio=round(float(row["supply_demand_ratio"]), 4),
+            shap_base_value=float(row["shap_base_value"]),
             shap_contributions=shap_items[:10],
             nearby_pois=nearby,
         )
@@ -259,69 +428,86 @@ class SpatialService:
     def find_counterfactual(
         self, h3_id: str, category: CategoryType, max_shift_meters: int = 1000
     ) -> Optional[CounterfactualResponse]:
-        # H3 Res-9 edge ~174m, ring distance ~300m -> ring k=4..8 covers up to 2.5km safely
+        if not h3.is_valid_cell(h3_id):
+            return None
+        # H3 Res-9 edge ~174m, ring distance ~300m -> ring k=3..9 covers up to 2.5km safely
         max_ring = min(9, max(3, int(math.ceil(max_shift_meters / 260.0)) + 1))
         disk_cells = list(h3.grid_disk(h3_id, max_ring))
         placeholders = ",".join(["?"] * len(disk_cells))
+        feat_sql = ", ".join(f"p.{col}" for col in SUITABILITY_FEATURES)
 
-        with self._connect() as con:
-            rows = con.execute(
+        with self._cursor() as cur:
+            rel = cur.execute(
                 f"""
                 SELECT c.h3_id, c.zone_name, c.lat, c.lon,
-                       p.suitability_score, p.cannibalization_risk, p.net_feasibility,
-                       p.shap_json, p.huff_comp_index_lto, p.comp_count_1km_lto,
-                       p.demand_pull_2km, p.oneway_ratio
+                       p.suitability_score, p.cannibalization_risk, p.post_entry_market_share,
+                       p.captured_demand_post_entry, p.net_feasibility, p.shap_json,
+                       {feat_sql}
                 FROM cell_predictions p
                 JOIN h3_cells c ON c.h3_id = p.h3_id
                 WHERE p.category = ? AND p.h3_id IN ({placeholders})
                 """,
                 [category, *disk_cells],
-            ).fetchall()
+            )
+            cols = [desc[0] for desc in rel.description]
+            rows = [dict(zip(cols, r)) for r in rel.fetchall()]
 
-        by_id = {r[0]: r for r in rows}
+        by_id = {str(r["h3_id"]): r for r in rows}
         if h3_id not in by_id:
             return None
 
         orig = by_id[h3_id]
-        olat, olon = float(orig[2]), float(orig[3])
-        o_suit, o_risk, o_net = float(orig[4]), float(orig[5]), float(orig[6])
-        o_shap: dict[str, float] = json.loads(orig[7])
+        olat, olon = float(orig["lat"]), float(orig["lon"])
+        o_suit = float(orig["suitability_score"])
+        o_risk = float(orig["cannibalization_risk"])
+        o_share = float(orig["post_entry_market_share"])
+        o_cap = float(orig["captured_demand_post_entry"])
+        o_net = float(orig["net_feasibility"])
+        o_shap: dict[str, float] = json.loads(str(orig["shap_json"]))
 
-        candidates = []
+        candidates: list[tuple[float, dict]] = []
         for cid, cand in by_id.items():
             if cid == h3_id:
                 continue
-            dist_m = haversine_m(olat, olon, float(cand[2]), float(cand[3]))
+            dist_m = haversine_m(olat, olon, float(cand["lat"]), float(cand["lon"]))
             if dist_m <= max_shift_meters:
                 candidates.append((dist_m, cand))
 
         if not candidates:
             return None
 
-        # Prioritize candidates that reduce cannibalization risk while maximizing net_feasibility
-        safer = [item for item in candidates if float(item[1][5]) < o_risk]
-        pool = safer if safer else candidates
+        # Candidate selection without double-penalizing risk (net_feasibility already balances suit & share)
+        better_and_safer = [
+            item
+            for item in candidates
+            if float(item[1]["net_feasibility"]) > o_net and float(item[1]["cannibalization_risk"]) < o_risk
+        ]
+        safer = [item for item in candidates if float(item[1]["cannibalization_risk"]) < o_risk]
+        pool = better_and_safer if better_and_safer else (safer if safer else candidates)
         best_dist, best = max(
             pool,
-            key=lambda item: (float(item[1][6]) - 0.15 * float(item[1][5]), -item[0]),
+            key=lambda item: (float(item[1]["net_feasibility"]), -item[0]),
         )
 
-        b_suit, b_risk, b_net = float(best[4]), float(best[5]), float(best[6])
-        b_shap: dict[str, float] = json.loads(best[7])
+        b_suit = float(best["suitability_score"])
+        b_risk = float(best["cannibalization_risk"])
+        b_share = float(best["post_entry_market_share"])
+        b_cap = float(best["captured_demand_post_entry"])
+        b_net = float(best["net_feasibility"])
+        b_shap: dict[str, float] = json.loads(str(best["shap_json"]))
 
-        # Top-3 SHAP & metric drivers explaining why the shift improves viability
+        is_already_optimal = b_net <= o_net and b_risk >= o_risk
+
         deltas: list[ShapDeltaItem] = []
-        comp_drop = float(orig[8]) - float(best[8])
         for feat in o_shap:
             d_val = float(b_shap.get(feat, 0.0)) - float(o_shap.get(feat, 0.0))
-            if feat in ("huff_comp_index_lto", "comp_count_1km_lto", "supply_demand_ratio") and comp_drop > 0:
-                expl = f"Tekanan kompetitor Huff turun di sel tujuan (selisih SHAP {d_val:+.3f})"
-            elif feat == "oneway_ratio":
-                expl = f"Akses jalan & friksi satu arah berubah ({float(best[11]):.1%} vs {float(orig[11]):.1%})"
-            elif d_val >= 0:
-                expl = f"Kontribusi positif terhadap kelayakan lokasi meningkat ({d_val:+.3f})"
+            orig_v = float(orig.get(feat, 0.0))
+            cand_v = float(best.get(feat, 0.0))
+            v_str = f"{_format_feature_val(feat, orig_v)} → {_format_feature_val(feat, cand_v)}"
+            if d_val >= 0:
+                expl = f"{v_str} mendorong kelayakan ({d_val:+.3f} log-odds)"
             else:
-                expl = f"Trade-off faktor spasial pada sel baru ({d_val:+.3f})"
+                expl = f"{v_str} menekan kelayakan ({d_val:+.3f} log-odds)"
             deltas.append(
                 ShapDeltaItem(
                     feature=feat,
@@ -332,28 +518,31 @@ class SpatialService:
             )
 
         deltas.sort(key=lambda x: abs(x.delta_shap), reverse=True)
-        # Ensure risk reduction explanation appears clearly if competition dropped significantly
         top_deltas = deltas[:3]
+
+        cap_gain_pct = round(((b_cap - o_cap) / max(o_cap, 1e-6)) * 100.0, 1)
 
         return CounterfactualResponse(
             category=category,
             origin=CounterfactualCellSummary(
-                h3_id=orig[0],
-                zone_name=orig[1],
+                h3_id=str(orig["h3_id"]),
+                zone_name=str(orig["zone_name"]),
                 lat=olat,
                 lon=olon,
                 suitability_score=o_suit,
                 cannibalization_risk=o_risk,
+                post_entry_market_share=o_share,
                 net_feasibility=o_net,
                 decision_status=decision_status(o_suit, o_risk),
             ),
             recommended_shift=CounterfactualCellSummary(
-                h3_id=best[0],
-                zone_name=best[1],
-                lat=float(best[2]),
-                lon=float(best[3]),
+                h3_id=str(best["h3_id"]),
+                zone_name=str(best["zone_name"]),
+                lat=float(best["lat"]),
+                lon=float(best["lon"]),
                 suitability_score=b_suit,
                 cannibalization_risk=b_risk,
+                post_entry_market_share=b_share,
                 net_feasibility=b_net,
                 decision_status=decision_status(b_suit, b_risk),
             ),
@@ -361,5 +550,8 @@ class SpatialService:
             est_travel_min=round(max(0.8, best_dist / 280.0), 1),
             net_gain=round(b_net - o_net, 2),
             risk_reduction=round(o_risk - b_risk, 2),
+            market_share_gain=round(b_share - o_share, 2),
+            captured_demand_gain_pct=cap_gain_pct,
+            is_already_optimal=is_already_optimal,
             top_shap_deltas=top_deltas,
         )
