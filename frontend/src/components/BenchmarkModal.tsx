@@ -25,6 +25,7 @@ interface Props {
 const FEATURE_SET_BADGE: Record<string, string> = {
   poi_roads: "POI + Roads",
   poi_roads_buildings: "+ Buildings",
+  poi_roads_buildings_pop: "+ Populasi & OSM",
   full: "Full + Spatial Lag",
 };
 
@@ -116,8 +117,8 @@ export function BenchmarkModal({
                 Data Nyata {BRAND.city}
               </h3>
               <p className="mt-1 text-[11px] leading-relaxed text-slate-600 dark:text-slate-400">
-                Menggabungkan 349.000+ tapak bangunan rumah/komersial, 14.000+ tempat usaha &amp;
-                kampus, serta jaringan jalan resmi se-{BRAND.cityFormal}.
+                Menggabungkan 349.006 tapak bangunan, data penduduk Kontur H3, serta 14.300+ tempat
+                usaha dari Overture Maps &amp; OpenStreetMap se-{BRAND.cityFormal}.
               </p>
             </div>
 
@@ -228,7 +229,7 @@ export function BenchmarkModal({
                       </thead>
                       <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800/80">
                         {filteredRows.map((row) => {
-                          const isProd = row.model_name === "XGBoost (Full + Spatial Lag)";
+                          const isProd = row.model_name === activeMetric?.champion_model;
                           return (
                             <tr
                               key={`${row.model_name}-${row.feature_set}`}

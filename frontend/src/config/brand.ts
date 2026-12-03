@@ -55,19 +55,18 @@ export const HUMAN_FEATURE_LABELS: Record<string, string> = {
   food_non_target: "Pusat Kuliner Sekitar",
   retail: "Toko & Aktivitas Belanja",
   office_health: "Kantor, Bank & Klinik",
-  building_count: "Jumlah Bangunan Sekitar",
+  est_population: "Perkiraan Penduduk Sekitar",
+  kos_dorm_count: "Klaster Kos & Asrama",
   res_buildings: "Rumah & Kos di Sekitar",
-  comm_buildings: "Gedung Besar & Komersial",
   building_coverage: "Kepadatan Bangunan Area",
   road_segments: "Jaringan Akses Jalan",
   major_roads: "Akses Jalan Utama",
   residential_roads: "Jalan Lingkungan & Gang",
   restricted_road_ratio: "Jalan Satu Arah / Terbatas",
+  dist_campus_km: "Jarak ke Kampus Terdekat",
   demand_pull_2km: "Daya Tarik Pengunjung (2 km)",
   lag1_non_target_pois: "Keramaian Area Tetangga",
-  lag1_road_segments: "Akses Jalan Area Tetangga",
-  lag1_building_area: "Kepadatan Bangunan Tetangga",
-  lag2_non_target_pois: "Keramaian Kawasan Sekitar",
+  lag1_population: "Penduduk Area Tetangga",
   lag2_res_buildings: "Kawasan Hunian & Kos Sekitar",
 };
 
@@ -75,29 +74,44 @@ export function formatHumanFeatureValue(feature: string, value: number): string 
   if (feature === "building_coverage" || feature === "restricted_road_ratio") {
     return `${Math.round(value * 100)}%`;
   }
+  if (feature === "est_population" || feature === "lag1_population") {
+    return `${Math.round(value).toLocaleString("id-ID")} jiwa`;
+  }
+  if (feature === "dist_campus_km") {
+    return `${value.toFixed(1).replace(".", ",")} km`;
+  }
   if (
     feature === "road_segments" ||
     feature === "major_roads" ||
-    feature === "residential_roads" ||
-    feature === "lag1_road_segments"
+    feature === "residential_roads"
   ) {
     return `${Math.round(value)} ruas`;
   }
   if (
-    feature === "building_count" ||
     feature === "res_buildings" ||
-    feature === "comm_buildings" ||
+    feature === "kos_dorm_count" ||
     feature === "lag2_res_buildings"
   ) {
     return `${Math.round(value)} unit`;
-  }
-  if (feature === "lag1_building_area") {
-    return `${Math.round(value).toLocaleString("id-ID")} m²`;
   }
   if (feature === "demand_pull_2km") {
     return `indeks ${Math.round(value).toLocaleString("id-ID")}`;
   }
   return `${Math.round(value)} titik`;
+}
+
+export function buildGoogleMapsSearchUrl(
+  category: CategoryType,
+  lat: number,
+  lon: number
+): string {
+  const queryMap: Record<CategoryType, string> = {
+    coffee_shop: "kedai kopi",
+    laundry: "laundry",
+    minimarket: "minimarket",
+  };
+  const term = encodeURIComponent(queryMap[category]);
+  return `https://www.google.com/maps/search/${term}/@${lat.toFixed(5)},${lon.toFixed(5)},16z`;
 }
 
 export function formatHumanDelta(item: ShapDeltaItem): string {

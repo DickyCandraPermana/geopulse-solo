@@ -86,5 +86,15 @@ def test_benchmarks_table_complete():
         ).fetchall()
     assert len(rows) == 3
     for cat, cnt, min_auc, max_auc in rows:
-        assert cnt == 6, f"Expected 6 benchmark models for {cat}, got {cnt}"
+        assert cnt == 7, f"Expected 7 benchmark models for {cat}, got {cnt}"
         assert 0.50 <= float(min_auc) <= float(max_auc) <= 1.0
+
+
+def test_kontur_population_populated():
+    with duckdb.connect(str(DB_PATH), read_only=True) as con:
+        stats = con.execute(
+            "SELECT count(*), sum(est_population), sum(CASE WHEN est_population > 0 THEN 1 ELSE 0 END) FROM h3_cells"
+        ).fetchone()
+    n_cells, total_pop, pos_pop = int(stats[0]), int(stats[1]), int(stats[2])
+    assert 300_000 <= total_pop <= 750_000, f"Unexpected core population sum: {total_pop}"
+    assert pos_pop / n_cells > 0.95

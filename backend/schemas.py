@@ -12,6 +12,7 @@ CategoryType = Literal["coffee_shop", "laundry", "minimarket"]
 class CategoryMetrics(BaseModel):
     category: CategoryType
     label: str
+    champion_model: str
     roc_auc: float
     pr_auc: float
     ndcg_at_10: float
@@ -34,6 +35,7 @@ class HexCellSummary(BaseModel):
     zone_name: str
     lat: float
     lon: float
+    est_population: int
     target_count: int
     total_pois: int
     road_segments: int
@@ -88,6 +90,9 @@ class InspectResponse(BaseModel):
     food_non_target: int
     retail_count: int
     office_health_count: int
+    est_population: int
+    kos_dorm_count: int
+    dist_campus_km: float
     building_count: int
     res_buildings: int
     comm_buildings: int

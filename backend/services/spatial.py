@@ -38,19 +38,18 @@ SUITABILITY_FEATURES: list[str] = [
     "food_non_target",
     "retail",
     "office_health",
-    "building_count",
+    "est_population",
+    "kos_dorm_count",
     "res_buildings",
-    "comm_buildings",
     "building_coverage",
     "road_segments",
     "major_roads",
     "residential_roads",
     "restricted_road_ratio",
+    "dist_campus_km",
     "demand_pull_2km",
     "lag1_non_target_pois",
-    "lag1_road_segments",
-    "lag1_building_area",
-    "lag2_non_target_pois",
+    "lag1_population",
     "lag2_res_buildings",
 ]
 
@@ -60,19 +59,18 @@ FEATURE_LABELS: dict[str, str] = {
     "food_non_target": "Aglomerasi Kuliner Sekitar",
     "retail": "Aktivitas Ritel Sekitar",
     "office_health": "Perkantoran, Bank & Fasilitas Kesehatan",
-    "building_count": "Jumlah Tapak Bangunan (Overture)",
+    "est_population": "Perkiraan Penduduk Sekitar (Kontur)",
+    "kos_dorm_count": "Klaster Kos & Asrama",
     "res_buildings": "Bangunan Hunian / Kos (20–160 m²)",
-    "comm_buildings": "Bangunan Komersial / Besar (≥250 m²)",
     "building_coverage": "Rasio Tutupan Bangunan (BCR)",
     "road_segments": "Kepadatan Jaringan Jalan",
     "major_roads": "Akses Jalan Arteri / Kolektor",
     "residential_roads": "Jalan Lingkungan & Permukiman",
     "restricted_road_ratio": "Rasio Segmen Jalan Terbatas",
+    "dist_campus_km": "Jarak ke Kampus Terdekat (km)",
     "demand_pull_2km": "Tarikan Demand Eksogen (Radius 2 km)",
     "lag1_non_target_pois": "Spillover POI Tetangga (Ring-1)",
-    "lag1_road_segments": "Konektivitas Jalan Tetangga (Ring-1)",
-    "lag1_building_area": "Luas Bangunan Tetangga (Ring-1)",
-    "lag2_non_target_pois": "Spillover POI Kawasan (Ring-2)",
+    "lag1_population": "Kepadatan Penduduk Tetangga (Ring-1)",
     "lag2_res_buildings": "Kepadatan Hunian Kawasan (Ring-2)",
 }
 
@@ -128,7 +126,7 @@ class SpatialService:
         with self._cursor() as cur:
             rows = cur.execute(
                 """
-                SELECT category, roc_auc, pr_auc, ndcg_at_10, morans_i, morans_p_value,
+                SELECT category, champion_model, roc_auc, pr_auc, ndcg_at_10, morans_i, morans_p_value,
                        n_cells, n_positive, overture_release, updated_at
                 FROM model_metrics
                 ORDER BY CASE category
@@ -141,15 +139,16 @@ class SpatialService:
             CategoryMetrics(
                 category=r[0],
                 label=CATEGORY_LABELS.get(r[0], r[0]),
-                roc_auc=float(r[1]),
-                pr_auc=float(r[2]),
-                ndcg_at_10=float(r[3]),
-                morans_i=float(r[4]),
-                morans_p_value=float(r[5]),
-                n_cells=int(r[6]),
-                n_positive=int(r[7]),
-                overture_release=str(r[8]),
-                updated_at=str(r[9]),
+                champion_model=str(r[1]),
+                roc_auc=float(r[2]),
+                pr_auc=float(r[3]),
+                ndcg_at_10=float(r[4]),
+                morans_i=float(r[5]),
+                morans_p_value=float(r[6]),
+                n_cells=int(r[7]),
+                n_positive=int(r[8]),
+                overture_release=str(r[9]),
+                updated_at=str(r[10]),
             )
             for r in rows
         ]
@@ -277,7 +276,7 @@ class SpatialService:
         with self._cursor() as cur:
             rows = cur.execute(
                 f"""
-                SELECT c.h3_id, c.zone_name, c.lat, c.lon,
+                SELECT c.h3_id, c.zone_name, c.lat, c.lon, c.est_population,
                        p.target_count, c.total_pois, c.road_segments,
                        p.suitability_score, p.cannibalization_risk,
                        p.post_entry_market_share, p.net_feasibility
@@ -295,14 +294,15 @@ class SpatialService:
                 zone_name=r[1],
                 lat=float(r[2]),
                 lon=float(r[3]),
-                target_count=int(r[4]),
-                total_pois=int(r[5]),
-                road_segments=int(r[6]),
-                suitability_score=float(r[7]),
-                cannibalization_risk=float(r[8]),
-                post_entry_market_share=float(r[9]),
-                net_feasibility=float(r[10]),
-                decision_status=decision_status(float(r[7]), float(r[8])),
+                est_population=int(r[4]),
+                target_count=int(r[5]),
+                total_pois=int(r[6]),
+                road_segments=int(r[7]),
+                suitability_score=float(r[8]),
+                cannibalization_risk=float(r[9]),
+                post_entry_market_share=float(r[10]),
+                net_feasibility=float(r[11]),
+                decision_status=decision_status(float(r[8]), float(r[9])),
             )
             for r in rows
         ]
@@ -315,6 +315,7 @@ class SpatialService:
             rel = cur.execute(
                 f"""
                 SELECT c.h3_id, p.category, c.zone_name, c.lat, c.lon,
+                       c.building_count, c.comm_buildings,
                        p.suitability_score, p.cannibalization_risk, p.post_entry_market_share,
                        p.captured_demand_post_entry, p.net_feasibility,
                        p.target_count, p.comp_count_1km_lto, p.huff_comp_index_lto,
@@ -409,6 +410,9 @@ class SpatialService:
             food_non_target=int(row["food_non_target"]),
             retail_count=int(row["retail"]),
             office_health_count=int(row["office_health"]),
+            est_population=int(row["est_population"]),
+            kos_dorm_count=int(row["kos_dorm_count"]),
+            dist_campus_km=round(float(row["dist_campus_km"]), 2),
             building_count=int(row["building_count"]),
             res_buildings=int(row["res_buildings"]),
             comm_buildings=int(row["comm_buildings"]),
