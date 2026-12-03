@@ -1,10 +1,12 @@
 """Build GeoPulse Surakarta DuckDB feature store for all 3 UMKM categories.
 
-Pulls Overture Maps 2026-11-18.0 places & road segments (cached in data/raw/),
-tessellates into Uber H3 Res-9 cells, computes leave-target-out Huff Gravity
-competition & spatial lag features, evaluates 5-Fold Spatial Block CV + Moran's I,
-extracts exact TreeSHAP explanations, and persists results into
-data/processed/geopulse_solo.duckdb.
+Pulls Overture Maps 2026-11-18.0 places, road segments, buildings, and official
+Kota Surakarta administrative boundary (cached in data/raw/), tessellates into
+Uber H3 Res-9 cells, computes leak-free exogenous suitability features, evaluates
+5-Fold Spatial Block CV + Moran's I permutation test + model/ablation benchmarks,
+extracts exact Out-Of-Fold TreeSHAP explanations aligned with OOF predictions,
+simulates True Huff Post-Entry (+1 store) market share & cannibalization risk,
+and persists results into data/processed/geopulse_solo.duckdb.
 """
 
 from __future__ import annotations
@@ -20,7 +22,16 @@ import pandas as pd
 import shap
 import xgboost as xgb
 from sklearn.cluster import KMeans
-from sklearn.metrics import average_precision_score, ndcg_score, roc_auc_score
+from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import (
+    average_precision_score,
+    brier_score_loss,
+    ndcg_score,
+    roc_auc_score,
+)
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 RAW_DIR = ROOT_DIR / "data" / "raw"
@@ -30,7 +41,6 @@ DB_PATH = PROCESSED_DIR / "geopulse_solo.duckdb"
 OVERTURE_RELEASE = "2026-11-18.0"
 H3_RES = 9
 BUF_BBOX = {"xmin": 110.75, "xmax": 110.89, "ymin": -7.62, "ymax": -7.51}
-CORE_BBOX = {"xmin": 110.775, "xmax": 110.865, "ymin": -7.595, "ymax": -7.525}
 
 CATEGORIES = ["coffee_shop", "laundry", "minimarket"]
 
@@ -44,21 +54,47 @@ SOLO_ZONES = [
     ("Jebres & Mojosongo", -7.5475, 110.8440),
 ]
 
-FEATURE_COLS = [
+# Strictly exogenous features (ZERO target-derived competition features)
+SUITABILITY_FEATURES = [
     "non_target_pois",
     "edu",
     "food_non_target",
     "retail",
+    "office_health",
+    "building_count",
+    "res_buildings",
+    "comm_buildings",
+    "building_coverage",
     "road_segments",
     "major_roads",
-    "oneway_ratio",
-    "huff_comp_index_lto",
-    "comp_count_1km_lto",
+    "residential_roads",
+    "restricted_road_ratio",
     "demand_pull_2km",
-    "supply_demand_ratio",
     "lag1_non_target_pois",
     "lag1_road_segments",
+    "lag1_building_area",
     "lag2_non_target_pois",
+    "lag2_res_buildings",
+]
+
+POI_ROADS_FEATURES = [
+    "non_target_pois",
+    "edu",
+    "food_non_target",
+    "retail",
+    "office_health",
+    "road_segments",
+    "major_roads",
+    "residential_roads",
+    "restricted_road_ratio",
+    "demand_pull_2km",
+]
+
+POI_ROADS_BUILDINGS_FEATURES = POI_ROADS_FEATURES + [
+    "building_count",
+    "res_buildings",
+    "comm_buildings",
+    "building_coverage",
 ]
 
 
@@ -73,58 +109,141 @@ def nearest_zone(lat: float, lon: float) -> str:
     return best_name
 
 
-def fetch_or_load_raw() -> tuple[pd.DataFrame, pd.DataFrame]:
+def fetch_or_load_raw() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, dict]:
     RAW_DIR.mkdir(parents=True, exist_ok=True)
     places_cache = RAW_DIR / "overture_places_solo.parquet"
     roads_cache = RAW_DIR / "overture_roads_solo.parquet"
+    buildings_cache = RAW_DIR / "overture_buildings_solo.parquet"
+    boundary_cache = RAW_DIR / "surakarta_boundary.geojson"
+
+    need_s3 = not (
+        places_cache.exists()
+        and roads_cache.exists()
+        and buildings_cache.exists()
+        and boundary_cache.exists()
+    )
+
+    con = None
+    if need_s3:
+        con = duckdb.connect()
+        con.execute(
+            "INSTALL spatial; LOAD spatial; INSTALL httpfs; LOAD httpfs; "
+            "SET s3_region='us-west-2'; SET geometry_always_xy = true;"
+        )
 
     if places_cache.exists() and roads_cache.exists():
-        print("[ETL] Loading cached Overture parquets from data/raw/...")
-        return pd.read_parquet(places_cache), pd.read_parquet(roads_cache)
+        print("[ETL] Loading cached Overture places & roads from data/raw/...")
+        df_places = pd.read_parquet(places_cache)
+        df_roads = pd.read_parquet(roads_cache)
+    else:
+        assert con is not None
+        print(f"[ETL] Querying Overture Maps {OVERTURE_RELEASE} places & roads via DuckDB S3...")
+        places_url = f"s3://overturemaps-us-west-2/release/{OVERTURE_RELEASE}/theme=places/type=place/*"
+        roads_url = f"s3://overturemaps-us-west-2/release/{OVERTURE_RELEASE}/theme=transportation/type=segment/*"
 
-    print(f"[ETL] Querying live Overture Maps {OVERTURE_RELEASE} via DuckDB S3...")
-    con = duckdb.connect()
-    con.execute("INSTALL spatial; LOAD spatial; INSTALL httpfs; LOAD httpfs; SET s3_region='us-west-2';")
+        places_query = f"""
+        SELECT
+            id,
+            coalesce(names.primary, '') AS name,
+            coalesce(basic_category, '') AS basic_category,
+            coalesce(taxonomy.primary, '') AS taxonomy_primary,
+            coalesce(confidence, 0.5) AS confidence,
+            (bbox.xmin + bbox.xmax) / 2.0 AS lon,
+            (bbox.ymin + bbox.ymax) / 2.0 AS lat
+        FROM read_parquet('{places_url}', filename=true, hive_partitioning=1)
+        WHERE bbox.xmin >= {BUF_BBOX['xmin']} AND bbox.xmax <= {BUF_BBOX['xmax']}
+          AND bbox.ymin >= {BUF_BBOX['ymin']} AND bbox.ymax <= {BUF_BBOX['ymax']}
+        """
 
-    places_url = f"s3://overturemaps-us-west-2/release/{OVERTURE_RELEASE}/theme=places/type=place/*"
-    roads_url = f"s3://overturemaps-us-west-2/release/{OVERTURE_RELEASE}/theme=transportation/type=segment/*"
+        roads_query = f"""
+        SELECT
+            id,
+            subtype,
+            coalesce(class, 'unknown') AS class,
+            CASE WHEN access_restrictions IS NOT NULL AND len(access_restrictions) > 0 THEN 1 ELSE 0 END AS has_restriction,
+            (bbox.xmin + bbox.xmax) / 2.0 AS lon,
+            (bbox.ymin + bbox.ymax) / 2.0 AS lat
+        FROM read_parquet('{roads_url}', filename=true, hive_partitioning=1)
+        WHERE subtype = 'road'
+          AND bbox.xmin >= {BUF_BBOX['xmin']} AND bbox.xmax <= {BUF_BBOX['xmax']}
+          AND bbox.ymin >= {BUF_BBOX['ymin']} AND bbox.ymax <= {BUF_BBOX['ymax']}
+        """
 
-    places_query = f"""
-    SELECT
-        id,
-        coalesce(names.primary, '') AS name,
-        coalesce(basic_category, '') AS basic_category,
-        coalesce(taxonomy.primary, '') AS taxonomy_primary,
-        coalesce(confidence, 0.5) AS confidence,
-        (bbox.xmin + bbox.xmax) / 2.0 AS lon,
-        (bbox.ymin + bbox.ymax) / 2.0 AS lat
-    FROM read_parquet('{places_url}', filename=true, hive_partitioning=1)
-    WHERE bbox.xmin >= {BUF_BBOX['xmin']} AND bbox.xmax <= {BUF_BBOX['xmax']}
-      AND bbox.ymin >= {BUF_BBOX['ymin']} AND bbox.ymax <= {BUF_BBOX['ymax']}
-    """
+        df_places = con.execute(places_query).df()
+        df_roads = con.execute(roads_query).df()
+        df_places.to_parquet(places_cache, index=False)
+        df_roads.to_parquet(roads_cache, index=False)
+        print(f"[ETL] Cached {len(df_places):,} places and {len(df_roads):,} road segments.")
 
-    roads_query = f"""
-    SELECT
-        id,
-        subtype,
-        coalesce(class, 'unknown') AS class,
-        CASE WHEN access_restrictions IS NOT NULL AND len(access_restrictions) > 0 THEN 1 ELSE 0 END AS has_restriction,
-        (bbox.xmin + bbox.xmax) / 2.0 AS lon,
-        (bbox.ymin + bbox.ymax) / 2.0 AS lat
-    FROM read_parquet('{roads_url}', filename=true, hive_partitioning=1)
-    WHERE subtype = 'road'
-      AND bbox.xmin >= {BUF_BBOX['xmin']} AND bbox.xmax <= {BUF_BBOX['xmax']}
-      AND bbox.ymin >= {BUF_BBOX['ymin']} AND bbox.ymax <= {BUF_BBOX['ymax']}
-    """
+    if buildings_cache.exists():
+        print("[ETL] Loading cached Overture buildings from data/raw/...")
+        df_buildings = pd.read_parquet(buildings_cache)
+    else:
+        assert con is not None
+        print(f"[ETL] Querying Overture Maps {OVERTURE_RELEASE} buildings via DuckDB S3...")
+        bld_url = f"s3://overturemaps-us-west-2/release/{OVERTURE_RELEASE}/theme=buildings/type=building/*"
+        bld_query = f"""
+        SELECT
+            (bbox.xmin + bbox.xmax) / 2.0 AS lon,
+            (bbox.ymin + bbox.ymax) / 2.0 AS lat,
+            ST_Area_Spheroid(geometry) AS area_m2
+        FROM read_parquet('{bld_url}', filename=true, hive_partitioning=1)
+        WHERE bbox.xmin >= {BUF_BBOX['xmin']} AND bbox.xmax <= {BUF_BBOX['xmax']}
+          AND bbox.ymin >= {BUF_BBOX['ymin']} AND bbox.ymax <= {BUF_BBOX['ymax']}
+        """
+        df_buildings = con.execute(bld_query).df()
+        df_buildings = df_buildings[df_buildings["area_m2"].between(5.0, 100000.0)].reset_index(drop=True)
+        df_buildings.to_parquet(buildings_cache, index=False)
+        print(f"[ETL] Cached {len(df_buildings):,} building footprints.")
 
-    df_places = con.execute(places_query).df()
-    df_roads = con.execute(roads_query).df()
-    con.close()
+    if boundary_cache.exists():
+        print("[ETL] Loading cached official Kota Surakarta boundary...")
+        boundary_fc = json.loads(boundary_cache.read_text(encoding="utf-8"))
+    else:
+        assert con is not None
+        print(f"[ETL] Querying Overture Maps {OVERTURE_RELEASE} Kota Surakarta division_area...")
+        div_url = f"s3://overturemaps-us-west-2/release/{OVERTURE_RELEASE}/theme=divisions/type=division_area/*"
+        div_query = f"""
+        SELECT
+            id,
+            coalesce(names.primary, 'Surakarta') AS name,
+            ST_Area_Spheroid(geometry) / 1e6 AS area_km2,
+            ST_AsGeoJSON(geometry) AS geojson
+        FROM read_parquet('{div_url}', filename=true, hive_partitioning=1)
+        WHERE country = 'ID'
+          AND region = 'ID-JT'
+          AND subtype = 'county'
+          AND lower(coalesce(names.primary, '')) = 'surakarta'
+        """
+        div_df = con.execute(div_query).df()
+        if div_df.empty:
+            raise RuntimeError("Official Kota Surakarta division_area not found in Overture S3.")
+        row = div_df.iloc[0]
+        area_km2 = float(row["area_km2"])
+        if not (35.0 <= area_km2 <= 60.0):
+            raise RuntimeError(f"Unexpected Surakarta boundary area_km2={area_km2:.2f} (expected 35..60).")
+        geom_obj = json.loads(row["geojson"])
+        boundary_fc = {
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "type": "Feature",
+                    "properties": {
+                        "id": str(row["id"]),
+                        "name": str(row["name"]),
+                        "area_km2": round(area_km2, 2),
+                    },
+                    "geometry": geom_obj,
+                }
+            ],
+        }
+        boundary_cache.write_text(json.dumps(boundary_fc), encoding="utf-8")
+        print(f"[ETL] Cached Kota Surakarta boundary ({area_km2:.2f} km^2).")
 
-    df_places.to_parquet(places_cache, index=False)
-    df_roads.to_parquet(roads_cache, index=False)
-    print(f"[ETL] Cached {len(df_places):,} places and {len(df_roads):,} road segments.")
-    return df_places, df_roads
+    if con is not None:
+        con.close()
+
+    return df_places, df_roads, df_buildings, boundary_fc
 
 
 def classify_poi(row: pd.Series) -> tuple[str, str]:
@@ -170,9 +289,15 @@ def classify_poi(row: pd.Series) -> tuple[str, str]:
     return ",".join(tags), dgroup
 
 
-def build_base_cells(df_places: pd.DataFrame, df_roads: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+def build_base_cells(
+    df_places: pd.DataFrame,
+    df_roads: pd.DataFrame,
+    df_buildings: pd.DataFrame,
+    boundary_fc: dict,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
     df_places = df_places.copy()
     df_roads = df_roads.copy()
+    df_buildings = df_buildings.copy()
 
     classified = df_places.apply(classify_poi, axis=1)
     df_places["category_tags"] = [c[0] for c in classified]
@@ -181,17 +306,36 @@ def build_base_cells(df_places: pd.DataFrame, df_roads: pd.DataFrame) -> tuple[p
 
     df_roads["h3_id"] = [h3.latlng_to_cell(lat, lon, H3_RES) for lat, lon in zip(df_roads["lat"], df_roads["lon"])]
     df_roads["is_major"] = df_roads["class"].isin(["primary", "secondary", "trunk", "tertiary"]).astype(int)
+    df_roads["is_residential"] = df_roads["class"].isin(["residential", "living_street"]).astype(int)
 
     road_agg = (
         df_roads.groupby("h3_id")
         .agg(
             road_segments=("id", "count"),
             major_roads=("is_major", "sum"),
+            residential_roads=("is_residential", "sum"),
             restricted_roads=("has_restriction", "sum"),
         )
         .reset_index()
     )
-    road_agg["oneway_ratio"] = road_agg["restricted_roads"] / (road_agg["road_segments"] + 1e-6)
+    road_agg["restricted_road_ratio"] = road_agg["restricted_roads"] / (road_agg["road_segments"] + 1e-6)
+
+    df_buildings["h3_id"] = [
+        h3.latlng_to_cell(lat, lon, H3_RES) for lat, lon in zip(df_buildings["lat"], df_buildings["lon"])
+    ]
+    df_buildings["is_res_bld"] = df_buildings["area_m2"].between(20.0, 160.0).astype(int)
+    df_buildings["is_comm_bld"] = (df_buildings["area_m2"] >= 250.0).astype(int)
+
+    bld_agg = (
+        df_buildings.groupby("h3_id")
+        .agg(
+            building_count=("area_m2", "count"),
+            building_area_m2=("area_m2", "sum"),
+            res_buildings=("is_res_bld", "sum"),
+            comm_buildings=("is_comm_bld", "sum"),
+        )
+        .reset_index()
+    )
 
     poi_agg = (
         df_places.groupby("h3_id")
@@ -216,23 +360,108 @@ def build_base_cells(df_places: pd.DataFrame, df_roads: pd.DataFrame) -> tuple[p
         )
         poi_agg = poi_agg.merge(cat_counts, on="h3_id", how="left")
 
-    cells = road_agg.merge(poi_agg, on="h3_id", how="outer").merge(grp_piv, on="h3_id", how="left").fillna(0)
+    cells = (
+        road_agg.merge(poi_agg, on="h3_id", how="outer")
+        .merge(bld_agg, on="h3_id", how="outer")
+        .merge(grp_piv, on="h3_id", how="left")
+        .fillna(0)
+    )
+
     centroids = [h3.cell_to_latlng(c) for c in cells["h3_id"]]
     cells["lat"] = [c[0] for c in centroids]
     cells["lon"] = [c[1] for c in centroids]
+    cell_areas = np.array([h3.cell_area(c, unit="m^2") for c in cells["h3_id"]], dtype=float)
+    cells["building_coverage"] = np.clip(cells["building_area_m2"].to_numpy(dtype=float) / cell_areas, 0.0, 1.0)
     cells["zone_name"] = [nearest_zone(la, lo) for la, lo in zip(cells["lat"], cells["lon"])]
-    cells["is_core"] = (
-        cells["lon"].between(CORE_BBOX["xmin"], CORE_BBOX["xmax"])
-        & cells["lat"].between(CORE_BBOX["ymin"], CORE_BBOX["ymax"])
-        & ((cells["total_pois"] >= 3) | (cells["road_segments"] >= 8))
-    )
 
+    # Exact Point-in-Polygon clipping to Official Kota Surakarta Boundary
+    geom_json = json.dumps(boundary_fc["features"][0]["geometry"])
+    con = duckdb.connect()
+    con.execute("INSTALL spatial; LOAD spatial; SET geometry_always_xy = true;")
+    coords_df = cells[["h3_id", "lon", "lat"]].copy()
+    con.register("coords_df", coords_df)
+    in_city_df = con.execute(
+        """
+        SELECT h3_id,
+               ST_Contains(ST_GeomFromGeoJSON(?), ST_Point(lon, lat)) AS in_surakarta
+        FROM coords_df
+        """,
+        [geom_json],
+    ).df()
+    con.close()
+
+    cells = cells.merge(in_city_df, on="h3_id", how="left")
+    cells["in_surakarta"] = cells["in_surakarta"].fillna(False).astype(bool)
+    cells["is_core"] = (
+        cells["in_surakarta"]
+        & ((cells["total_pois"] >= 1) | (cells["road_segments"] >= 4) | (cells["building_count"] >= 10))
+    )
+    print(f"[ETL] Buffer H3 cells={len(cells):,} | Official Kota Surakarta core cells={int(cells['is_core'].sum()):,}")
     return cells, df_places
+
+
+def _eval_metrics(y: np.ndarray, oof_preds: np.ndarray, W: np.ndarray) -> dict[str, float]:
+    roc_auc = float(roc_auc_score(y, oof_preds))
+    pr_auc = float(average_precision_score(y, oof_preds))
+    ndcg10 = float(ndcg_score([y], [oof_preds], k=10))
+    brier = float(brier_score_loss(y, np.clip(oof_preds, 0.0, 1.0)))
+
+    residuals = y - oof_preds
+    n = len(y)
+    res_c = residuals - residuals.mean()
+    w_sum = float(np.sum(W))
+    denom = float(np.sum(res_c ** 2)) + 1e-9
+    morans_i = float((n / w_sum) * (res_c @ W @ res_c) / denom) if w_sum > 0 else 0.0
+    return {
+        "roc_auc": round(roc_auc, 4),
+        "pr_auc": round(pr_auc, 4),
+        "ndcg_at_10": round(ndcg10, 4),
+        "brier_score": round(brier, 4),
+        "morans_i": round(morans_i, 4),
+    }
+
+
+def _morans_permutation_p(residuals: np.ndarray, W: np.ndarray, obs_i: float, n_perm: int = 999) -> float:
+    w_sum = float(np.sum(W))
+    if w_sum <= 0:
+        return 1.0
+    n = len(residuals)
+    res_c = residuals - residuals.mean()
+    denom = float(np.sum(res_c ** 2)) + 1e-9
+    scale = n / w_sum
+
+    rng = np.random.default_rng(42)
+    exceed = 0
+    for _ in range(n_perm):
+        perm = rng.permutation(res_c)
+        perm_i = float(scale * (perm @ W @ perm) / denom)
+        if abs(perm_i) >= abs(obs_i):
+            exceed += 1
+    return round((1.0 + exceed) / (n_perm + 1.0), 4)
+
+
+def _run_spatial_cv_generic(
+    X: pd.DataFrame,
+    y: np.ndarray,
+    folds: np.ndarray,
+    make_clf,
+) -> np.ndarray:
+    oof = np.zeros(len(y), dtype=float)
+    for fold in range(5):
+        tr_idx = folds != fold
+        va_idx = folds == fold
+        if len(np.unique(y[tr_idx])) < 2:
+            oof[va_idx] = float(y[tr_idx].mean())
+            continue
+        clf = make_clf(y[tr_idx])
+        clf.fit(X.iloc[tr_idx], y[tr_idx])
+        oof[va_idx] = clf.predict_proba(X.iloc[va_idx])[:, 1]
+    return oof
 
 
 def compute_category_predictions(
     cells: pd.DataFrame, category: str
-) -> tuple[pd.DataFrame, dict]:
+) -> tuple[pd.DataFrame, dict, list[dict]]:
     df = cells.copy().reset_index(drop=True)
     cnt_col = f"cnt_{category}"
     df["target_count"] = df[cnt_col].astype(int)
@@ -245,90 +474,109 @@ def compute_category_predictions(
         df["food_non_target"] = df["food_drink"]
 
     if category == "minimarket":
-        df["retail_non_target"] = np.maximum(0, df["retail"] - df["target_count"])
-    else:
-        df["retail_non_target"] = df["retail"]
+        df["retail"] = np.maximum(0, df["retail"] - df["target_count"])
 
-    # Rename for unified feature columns
-    df["retail"] = df["retail_non_target"]
-
-    # Haversine matrix across buffer cells (exclude diagonal for leave-target-out)
+    # Haversine matrix across full buffer cells (diagonal = 0.0 for true Huff post-entry)
     coords_rad = np.radians(df[["lat", "lon"]].to_numpy())
     dlat = coords_rad[:, 0:1] - coords_rad[:, 0:1].T
     dlon = coords_rad[:, 1:2] - coords_rad[:, 1:2].T
     a = np.sin(dlat / 2) ** 2 + np.cos(coords_rad[:, 0:1]) * np.cos(coords_rad[:, 0:1].T) * np.sin(dlon / 2) ** 2
     dist_km = 6371.0 * 2 * np.arcsin(np.sqrt(np.clip(a, 0.0, 1.0)))
-    np.fill_diagonal(dist_km, np.inf)
+    np.fill_diagonal(dist_km, 0.0)
 
-    mask_2km = (dist_km <= 2.0).astype(float)
-    mask_1km = (dist_km <= 1.0).astype(float)
-    gravity_weights = (1.0 / (dist_km ** 2 + 0.05)) * mask_2km
-
-    target_vec = df["target_count"].to_numpy(dtype=float)
-    df["huff_comp_index_lto"] = gravity_weights @ target_vec
-    df["comp_count_1km_lto"] = mask_1km @ target_vec
-
-    # Category-specific demand pull weights
+    # Category-specific strictly exogenous demand mass D_j
     if category == "coffee_shop":
-        demand_vec = 1.6 * df["edu"] + 1.3 * df["food_non_target"] + 1.1 * df["office_health"] + df["non_target_pois"]
+        demand_mass = (
+            1.6 * df["edu"]
+            + 1.3 * df["food_non_target"]
+            + 1.1 * df["office_health"]
+            + 0.01 * df["building_area_m2"]
+            + df["non_target_pois"]
+            + 0.5
+        ).to_numpy(dtype=float)
     elif category == "laundry":
-        demand_vec = 2.0 * df["edu"] + 1.4 * df["office_health"] + 1.2 * df["food_non_target"] + df["non_target_pois"]
+        demand_mass = (
+            2.5 * df["edu"]
+            + 0.5 * df["res_buildings"]
+            + 0.015 * df["building_area_m2"]
+            + 1.0 * df["residential_roads"]
+            + 0.5
+        ).to_numpy(dtype=float)
     else:  # minimarket
-        demand_vec = 1.5 * df["retail"] + 1.4 * df["major_roads"] + 1.2 * df["edu"] + df["non_target_pois"]
+        demand_mass = (
+            1.5 * df["retail"]
+            + 0.4 * df["res_buildings"]
+            + 1.2 * df["major_roads"]
+            + 1.0 * df["edu"]
+            + 0.01 * df["building_area_m2"]
+            + 0.5
+        ).to_numpy(dtype=float)
 
-    df["demand_pull_2km"] = gravity_weights @ demand_vec.to_numpy(dtype=float)
-    df["supply_demand_ratio"] = (df["huff_comp_index_lto"] + 1.0) / (df["demand_pull_2km"] + 1.0)
+    # Exogenous surrounding demand pull (diagonal zeroed so self isn't double counted)
+    dist_lto = dist_km.copy()
+    np.fill_diagonal(dist_lto, np.inf)
+    w_exog_2km = np.where(dist_lto <= 2.0, 1.0 / ((dist_lto + 0.20) ** 2), 0.0)
+    df["demand_pull_2km"] = w_exog_2km @ demand_mass
 
-    # Spatial Lag k=1 and k=2
+    # Spatial Lag k=1 and k=2 across buffer cells (exogenous)
     idx_map = {h: idx for idx, h in enumerate(df["h3_id"])}
-    lag1_poi, lag1_road, lag2_poi = [], [], []
+    lag1_poi, lag1_road, lag1_bld, lag2_poi, lag2_res = [], [], [], [], []
     for h in df["h3_id"]:
         r1 = [idx_map[n] for n in h3.grid_disk(h, 1) if n in idx_map and n != h]
         r2 = [idx_map[n] for n in h3.grid_disk(h, 2) if n in idx_map and n != h]
         lag1_poi.append(float(df.iloc[r1]["non_target_pois"].mean()) if r1 else 0.0)
         lag1_road.append(float(df.iloc[r1]["road_segments"].mean()) if r1 else 0.0)
+        lag1_bld.append(float(df.iloc[r1]["building_area_m2"].mean()) if r1 else 0.0)
         lag2_poi.append(float(df.iloc[r2]["non_target_pois"].mean()) if r2 else 0.0)
+        lag2_res.append(float(df.iloc[r2]["res_buildings"].mean()) if r2 else 0.0)
 
     df["lag1_non_target_pois"] = lag1_poi
     df["lag1_road_segments"] = lag1_road
+    df["lag1_building_area"] = lag1_bld
     df["lag2_non_target_pois"] = lag2_poi
+    df["lag2_res_buildings"] = lag2_res
 
-    # Evaluate and train on Core Surakarta active cells
+    # Diagnostic LTO competition metrics + True Huff Post-Entry (+1 store) simulation
+    # Kept strictly separate from SUITABILITY_FEATURES!
+    huff_w = np.where(dist_km <= 2.0, 1.0 / ((dist_km + 0.20) ** 2), 0.0)
+    target_vec = df["target_count"].to_numpy(dtype=float)
+    existing_supply_u = huff_w @ target_vec
+
+    df["comp_count_1km_lto"] = (dist_lto <= 1.0).astype(float) @ target_vec
+    df["huff_comp_index_lto"] = w_exog_2km @ target_vec
+    df["supply_demand_ratio"] = existing_supply_u / (df["demand_pull_2km"] + 1.0)
+
+    post_share_arr = np.zeros(len(df), dtype=float)
+    cann_risk_arr = np.zeros(len(df), dtype=float)
+    captured_arr = np.zeros(len(df), dtype=float)
+
+    core_indices = np.flatnonzero(df["is_core"].to_numpy())
+    for i in core_indices:
+        w_ji = huff_w[:, i]
+        denom_u = w_ji + existing_supply_u
+        p_new = np.divide(w_ji, denom_u, out=np.zeros_like(w_ji), where=denom_u > 0)
+        weights = demand_mass * w_ji
+        share = float(np.sum(weights * p_new) / (np.sum(weights) + 1e-9))
+        post_share_arr[i] = round(100.0 * share, 2)
+        cann_risk_arr[i] = round(100.0 * (1.0 - share), 2)
+        captured_arr[i] = round(float(np.sum(demand_mass * p_new)), 2)
+
+    df["post_entry_market_share"] = post_share_arr
+    df["cannibalization_risk"] = cann_risk_arr
+    df["captured_demand_post_entry"] = captured_arr
+
+    # Slice core Kota Surakarta cells for Spatial Block CV & ML training
     core = df[df["is_core"]].copy().reset_index(drop=True)
     core["y_suitable"] = (core["target_count"] > 0).astype(int)
 
     kmeans = KMeans(n_clusters=5, random_state=42, n_init=10)
-    core["spatial_fold"] = kmeans.fit_predict(core[["lat", "lon"]])
+    folds = kmeans.fit_predict(core[["lat", "lon"]])
+    core["spatial_fold"] = folds
 
-    X = core[FEATURE_COLS]
+    X = core[SUITABILITY_FEATURES]
     y = core["y_suitable"].to_numpy()
-    oof_preds = np.zeros(len(core), dtype=float)
 
-    n_pos = int(core["y_suitable"].sum())
-    is_sparse = n_pos < 120
-    xgb_kwargs = (
-        dict(n_estimators=100, max_depth=2, min_child_weight=8, reg_lambda=10.0, learning_rate=0.04, subsample=0.8, colsample_bytree=0.8, random_state=42, eval_metric="logloss")
-        if is_sparse
-        else dict(n_estimators=180, max_depth=4, learning_rate=0.05, subsample=0.85, colsample_bytree=0.85, random_state=42, eval_metric="logloss")
-    )
-
-    for fold in range(5):
-        tr_idx = core["spatial_fold"] != fold
-        va_idx = core["spatial_fold"] == fold
-        if len(np.unique(y[tr_idx])) < 2:
-            oof_preds[va_idx] = float(y[tr_idx].mean())
-            continue
-        pos_weight = 1.0 if is_sparse else max(1.0, float((y[tr_idx] == 0).sum() / max(1, (y[tr_idx] == 1).sum())))
-        clf = xgb.XGBClassifier(**xgb_kwargs, scale_pos_weight=pos_weight)
-        clf.fit(X[tr_idx], y[tr_idx])
-        oof_preds[va_idx] = clf.predict_proba(X[va_idx])[:, 1]
-
-    roc_auc = float(roc_auc_score(y, oof_preds))
-    pr_auc = float(average_precision_score(y, oof_preds))
-    ndcg10 = float(ndcg_score([y], [oof_preds], k=10))
-
-    # Residual Global Moran's I
-    residuals = y - oof_preds
+    # Spatial adjacency weight matrix W for Residual Moran's I
     n = len(core)
     core_idx_map = {h: i for i, h in enumerate(core["h3_id"])}
     W = np.zeros((n, n), dtype=float)
@@ -338,84 +586,198 @@ def compute_category_predictions(
                 W[i, core_idx_map[nb]] = 1.0
     row_sums = W.sum(axis=1, keepdims=True)
     W = np.divide(W, row_sums, out=np.zeros_like(W), where=row_sums > 0)
-    res_c = residuals - residuals.mean()
-    morans_i = float((n / np.sum(W)) * (res_c @ W @ res_c) / (np.sum(res_c ** 2) + 1e-9)) if np.sum(W) > 0 else 0.0
 
-    # Fit final model on all core cells for exact TreeSHAP explanations
-    full_pos_weight = 1.0 if is_sparse else max(1.0, float((y == 0).sum() / max(1, (y == 1).sum())))
-    final_model = xgb.XGBClassifier(**xgb_kwargs, scale_pos_weight=full_pos_weight)
-    final_model.fit(X, y)
+    n_pos = int(core["y_suitable"].sum())
+    is_sparse = n_pos < 100
+    xgb_kwargs = (
+        dict(
+            n_estimators=100,
+            max_depth=2,
+            min_child_weight=6,
+            reg_lambda=8.0,
+            learning_rate=0.04,
+            subsample=0.8,
+            colsample_bytree=0.8,
+            random_state=42,
+            eval_metric="logloss",
+        )
+        if is_sparse
+        else dict(
+            n_estimators=160,
+            max_depth=3,
+            min_child_weight=3,
+            reg_lambda=4.0,
+            learning_rate=0.05,
+            subsample=0.85,
+            colsample_bytree=0.85,
+            random_state=42,
+            eval_metric="logloss",
+        )
+    )
 
-    explainer = shap.TreeExplainer(final_model)
-    shap_vals = explainer.shap_values(X)
-    if isinstance(shap_vals, list):
-        shap_vals = shap_vals[1]
-    elif shap_vals.ndim == 3:
-        shap_vals = shap_vals[:, :, 1]
+    oof_preds = np.zeros(n, dtype=float)
+    oof_shap = np.zeros((n, len(SUITABILITY_FEATURES)), dtype=float)
+    oof_base = np.zeros(n, dtype=float)
 
-    base_val = explainer.expected_value
-    if isinstance(base_val, (list, np.ndarray)):
-        base_val = float(np.asarray(base_val).ravel()[-1])
-    else:
-        base_val = float(base_val)
+    for fold in range(5):
+        tr_idx = folds != fold
+        va_idx = folds == fold
+        if len(np.unique(y[tr_idx])) < 2:
+            oof_preds[va_idx] = float(y[tr_idx].mean())
+            continue
+        pos_weight = 1.0 if is_sparse else max(1.0, float((y[tr_idx] == 0).sum() / max(1, (y[tr_idx] == 1).sum())))
+        clf = xgb.XGBClassifier(**xgb_kwargs, scale_pos_weight=pos_weight)
+        clf.fit(X.iloc[tr_idx], y[tr_idx])
+        fold_probs = clf.predict_proba(X.iloc[va_idx])[:, 1]
+        oof_preds[va_idx] = fold_probs
 
-    # Suitability & Cannibalization Risk Index
+        # Exact Out-Of-Fold TreeSHAP on validation fold using THAT fold's model
+        explainer = shap.TreeExplainer(clf)
+        exp = explainer(X.iloc[va_idx])
+        vals = np.asarray(exp.values, dtype=float)
+        base = np.asarray(exp.base_values, dtype=float)
+        if vals.ndim == 3:
+            vals = vals[:, :, 1]
+        if base.ndim == 2:
+            base = base[:, 1]
+        elif base.ndim == 0:
+            base = np.full(int(va_idx.sum()), float(base))
+
+        reconstructed_prob = 1.0 / (1.0 + np.exp(-(base + vals.sum(axis=1))))
+        np.testing.assert_allclose(reconstructed_prob, fold_probs, atol=1e-4)
+
+        oof_shap[va_idx] = vals
+        oof_base[va_idx] = base
+
+    primary_eval = _eval_metrics(y, oof_preds, W)
+    morans_p = _morans_permutation_p(y - oof_preds, W, primary_eval["morans_i"], n_perm=999)
+
     core["suitability_score"] = np.round(oof_preds * 100.0, 2)
-    z_rho = (core["supply_demand_ratio"] - core["supply_demand_ratio"].mean()) / (core["supply_demand_ratio"].std() + 1e-6)
-    z_comp = (core["comp_count_1km_lto"] - core["comp_count_1km_lto"].mean()) / (core["comp_count_1km_lto"].std() + 1e-6)
-    z_self = (core["target_count"] - core["target_count"].mean()) / (core["target_count"].std() + 1e-6)
-    raw_risk = 0.45 * z_rho + 0.30 * z_comp + 0.35 * z_self
-    core["cannibalization_risk"] = np.round(100.0 / (1.0 + np.exp(-raw_risk)), 2)
     core["net_feasibility"] = np.round(
-        0.65 * core["suitability_score"] + 0.35 * (100.0 - core["cannibalization_risk"]), 2
+        0.60 * core["suitability_score"] + 0.40 * core["post_entry_market_share"], 2
     )
     core["category"] = category
-    core["shap_base_value"] = round(base_val, 5)
+    core["shap_base_value"] = np.round(oof_base, 5)
     core["shap_json"] = [
-        json.dumps({col: round(float(shap_vals[i, j]), 5) for j, col in enumerate(FEATURE_COLS)})
-        for i in range(len(core))
+        json.dumps({col: round(float(oof_shap[i, j]), 5) for j, col in enumerate(SUITABILITY_FEATURES)})
+        for i in range(n)
     ]
+
+    # Model Comparison & Feature Ablation Benchmarks on the exact same 5 spatial folds
+    def make_xgb_for(y_tr: np.ndarray) -> xgb.XGBClassifier:
+        pw = 1.0 if is_sparse else max(1.0, float((y_tr == 0).sum() / max(1, (y_tr == 1).sum())))
+        return xgb.XGBClassifier(**xgb_kwargs, scale_pos_weight=pw)
+
+    benchmark_specs = [
+        (
+            "Logistic Regression",
+            "full",
+            X,
+            lambda _y: Pipeline(
+                [
+                    ("scaler", StandardScaler()),
+                    ("lr", LogisticRegression(max_iter=1000, class_weight="balanced", random_state=42)),
+                ]
+            ),
+        ),
+        (
+            "Random Forest",
+            "full",
+            X,
+            lambda _y: RandomForestClassifier(
+                n_estimators=200, max_depth=6, min_samples_leaf=5, class_weight="balanced", random_state=42
+            ),
+        ),
+        (
+            "HistGradientBoosting",
+            "full",
+            X,
+            lambda _y: HistGradientBoostingClassifier(
+                max_iter=150, max_depth=4, min_samples_leaf=10, random_state=42
+            ),
+        ),
+        ("XGBoost (POI + Roads)", "poi_roads", core[POI_ROADS_FEATURES], make_xgb_for),
+        ("XGBoost (+ Buildings)", "poi_roads_buildings", core[POI_ROADS_BUILDINGS_FEATURES], make_xgb_for),
+    ]
+
+    benchmarks: list[dict] = []
+    for model_name, feat_set, X_sub, maker in benchmark_specs:
+        sub_oof = _run_spatial_cv_generic(X_sub, y, folds, maker)
+        ev = _eval_metrics(y, sub_oof, W)
+        benchmarks.append({"category": category, "model_name": model_name, "feature_set": feat_set, **ev})
+
+    benchmarks.append(
+        {
+            "category": category,
+            "model_name": "XGBoost (Full + Spatial Lag)",
+            "feature_set": "full",
+            **primary_eval,
+        }
+    )
 
     metrics = {
         "category": category,
-        "roc_auc": round(roc_auc, 4),
-        "pr_auc": round(pr_auc, 4),
-        "ndcg_at_10": round(ndcg10, 4),
-        "morans_i": round(morans_i, 4),
-        "n_cells": int(len(core)),
-        "n_positive": int(core["y_suitable"].sum()),
+        "roc_auc": primary_eval["roc_auc"],
+        "pr_auc": primary_eval["pr_auc"],
+        "ndcg_at_10": primary_eval["ndcg_at_10"],
+        "morans_i": primary_eval["morans_i"],
+        "morans_p_value": morans_p,
+        "n_cells": int(n),
+        "n_positive": int(n_pos),
         "overture_release": OVERTURE_RELEASE,
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }
     print(
         f"[ML:{category:11s}] cells={metrics['n_cells']} pos={metrics['n_positive']:3d} | "
         f"AUC={metrics['roc_auc']:.4f} | PR-AUC={metrics['pr_auc']:.4f} | "
-        f"NDCG@10={metrics['ndcg_at_10']:.4f} | Moran's I={metrics['morans_i']:.4f}"
+        f"NDCG@10={metrics['ndcg_at_10']:.4f} | Moran's I={metrics['morans_i']:.4f} (p={morans_p:.4f})"
     )
-    return core, metrics
+    for b in benchmarks:
+        print(
+            f"   -> {b['model_name']:28s} [{b['feature_set']:19s}] "
+            f"AUC={b['roc_auc']:.4f} PR={b['pr_auc']:.4f} NDCG={b['ndcg_at_10']:.4f} Brier={b['brier_score']:.4f}"
+        )
+    return core, metrics, benchmarks
 
 
 def main() -> None:
     PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
-    df_places, df_roads = fetch_or_load_raw()
-    cells, df_places_tagged = build_base_cells(df_places, df_roads)
+    df_places, df_roads, df_buildings, boundary_fc = fetch_or_load_raw()
+    cells, df_places_tagged = build_base_cells(df_places, df_roads, df_buildings, boundary_fc)
 
     core_cells = cells[cells["is_core"]].copy()
     core_h3_set = set(core_cells["h3_id"])
 
     pred_frames = []
     metric_rows = []
+    benchmark_rows = []
     for cat in CATEGORIES:
-        pred_df, met = compute_category_predictions(cells, cat)
+        pred_df, met, bms = compute_category_predictions(cells, cat)
         pred_frames.append(pred_df)
         metric_rows.append(met)
+        benchmark_rows.extend(bms)
 
     all_preds = pd.concat(pred_frames, ignore_index=True)
     df_metrics = pd.DataFrame(metric_rows)
+    df_benchmarks = pd.DataFrame(benchmark_rows)
 
-    # Master tables scoped cleanly for fast serving
     h3_cells_tbl = core_cells[
-        ["h3_id", "zone_name", "lat", "lon", "road_segments", "major_roads", "oneway_ratio", "total_pois"]
+        [
+            "h3_id",
+            "zone_name",
+            "lat",
+            "lon",
+            "road_segments",
+            "major_roads",
+            "residential_roads",
+            "restricted_road_ratio",
+            "building_count",
+            "building_area_m2",
+            "res_buildings",
+            "comm_buildings",
+            "building_coverage",
+            "total_pois",
+        ]
     ].copy()
     h3_cells_tbl["resolution"] = H3_RES
 
@@ -429,11 +791,27 @@ def main() -> None:
         "target_count",
         "suitability_score",
         "cannibalization_risk",
+        "post_entry_market_share",
+        "captured_demand_post_entry",
         "net_feasibility",
+        "huff_comp_index_lto",
+        "comp_count_1km_lto",
+        "supply_demand_ratio",
         "shap_base_value",
         "shap_json",
-    ] + FEATURE_COLS
+    ] + SUITABILITY_FEATURES
     cell_preds_tbl = all_preds[pred_cols].copy()
+
+    boundary_props = boundary_fc["features"][0]["properties"]
+    df_boundary = pd.DataFrame(
+        [
+            {
+                "name": str(boundary_props["name"]),
+                "area_km2": float(boundary_props["area_km2"]),
+                "geojson": json.dumps(boundary_fc),
+            }
+        ]
+    )
 
     if DB_PATH.exists():
         DB_PATH.unlink()
@@ -443,11 +821,15 @@ def main() -> None:
     con.register("poi_df", poi_tbl)
     con.register("preds_df", cell_preds_tbl)
     con.register("metrics_df", df_metrics)
+    con.register("benchmarks_df", df_benchmarks)
+    con.register("boundary_df", df_boundary)
 
     con.execute("CREATE TABLE h3_cells AS SELECT * FROM h3_cells_df")
     con.execute("CREATE TABLE poi_entities AS SELECT * FROM poi_df")
     con.execute("CREATE TABLE cell_predictions AS SELECT * FROM preds_df")
     con.execute("CREATE TABLE model_metrics AS SELECT * FROM metrics_df")
+    con.execute("CREATE TABLE model_benchmarks AS SELECT * FROM benchmarks_df")
+    con.execute("CREATE TABLE admin_boundary AS SELECT * FROM boundary_df")
     con.close()
 
     size_mb = DB_PATH.stat().st_size / (1024 * 1024)

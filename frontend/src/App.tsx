@@ -1,9 +1,13 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle } from "lucide-react";
+import { BenchmarkModal } from "./components/BenchmarkModal";
+import { CompareModal } from "./components/CompareModal";
 import { InspectorDrawer } from "./components/InspectorDrawer";
+import { LandingPage } from "./components/LandingPage";
 import { SoloHexMap } from "./components/SoloHexMap";
 import { TopControlBar } from "./components/TopControlBar";
 import {
+  fetchBoundary,
   fetchCategories,
   fetchHexgrid,
   findCounterfactual,
@@ -16,63 +20,197 @@ import type {
   HexCellSummary,
   InspectResponse,
   RiskFilterType,
+  SearchResultItem,
 } from "./types/geopulse";
 
+const COMPARE_STORAGE_KEY = "lokapas-compare-v1";
+
+function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException && err.name === "AbortError";
+}
+
+function getInitialTheme(): "light" | "dark" {
+  try {
+    return localStorage.getItem("lokapas-theme") === "dark" ? "dark" : "light";
+  } catch {
+    return "light";
+  }
+}
+
+function getInitialSaved(): InspectResponse[] {
+  try {
+    const raw = localStorage.getItem(COMPARE_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.slice(0, 3) : [];
+  } catch {
+    return [];
+  }
+}
+
+function parseRouteState(): {
+  view: "landing" | "workspace";
+  category: CategoryType;
+  h3Id: string | null;
+} {
+  const path = window.location.pathname;
+  const params = new URLSearchParams(window.location.search);
+  const catParam = params.get("kategori");
+  const validCat: CategoryType =
+    catParam === "laundry" || catParam === "minimarket" ? catParam : "coffee_shop";
+  const h3Id = params.get("h3");
+  const view = path.startsWith("/cek-lokasi") || Boolean(h3Id) ? "workspace" : "landing";
+  return { view, category: validCat, h3Id };
+}
+
 export function App() {
+  const initialRoute = useRef(parseRouteState());
+  const [view, setView] = useState<"landing" | "workspace">(initialRoute.current.view);
+  const [theme, setTheme] = useState<"light" | "dark">(getInitialTheme);
   const [categories, setCategories] = useState<CategoryMetrics[]>([]);
-  const [selectedCategory, setSelectedCategory] = useState<CategoryType>("coffee_shop");
+  const [selectedCategory, setSelectedCategory] = useState<CategoryType>(
+    initialRoute.current.category
+  );
   const [riskFilter, setRiskFilter] = useState<RiskFilterType>("all");
   const [cells, setCells] = useState<HexCellSummary[]>([]);
+  const [boundaryGeoJson, setBoundaryGeoJson] = useState<Record<string, unknown> | null>(null);
 
   const [extruded, setExtruded] = useState(true);
   const [showPois, setShowPois] = useState(true);
+  const [showBenchmarks, setShowBenchmarks] = useState(false);
+  const [showCompare, setShowCompare] = useState(false);
 
-  const [selectedCellId, setSelectedCellId] = useState<string | null>(null);
+  const [savedLocations, setSavedLocations] = useState<InspectResponse[]>(getInitialSaved);
+  const [selectedCellId, setSelectedCellId] = useState<string | null>(initialRoute.current.h3Id);
+  const [pendingSelectId, setPendingSelectId] = useState<string | null>(
+    initialRoute.current.h3Id
+  );
   const [inspection, setInspection] = useState<InspectResponse | null>(null);
   const [loadingInspect, setLoadingInspect] = useState(false);
 
   const [counterfactual, setCounterfactual] = useState<CounterfactualResponse | null>(null);
   const [loadingCounterfactual, setLoadingCounterfactual] = useState(false);
 
-  const [focusTarget, setFocusTarget] = useState<{ lat: number; lon: number; ts: number } | null>(null);
+  const [focusTarget, setFocusTarget] = useState<{ lat: number; lon: number; ts: number } | null>(
+    null
+  );
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const inspectAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", theme === "dark");
+    try {
+      localStorage.setItem("lokapas-theme", theme);
+    } catch {
+      /* ignore storage restriction */
+    }
+  }, [theme]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(COMPARE_STORAGE_KEY, JSON.stringify(savedLocations));
+    } catch {
+      /* ignore storage restriction */
+    }
+  }, [savedLocations]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const next = parseRouteState();
+      setView(next.view);
+      setSelectedCategory(next.category);
+      setPendingSelectId(next.h3Id);
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
 
   useEffect(() => {
     fetchCategories()
       .then(setCategories)
       .catch((err) => setErrorMsg(String(err)));
+    fetchBoundary()
+      .then((res) => setBoundaryGeoJson(res.geojson))
+      .catch(() => {
+        /* non-fatal if boundary outline unavailable */
+      });
   }, []);
 
   useEffect(() => {
+    if (view !== "workspace") return;
+    const ctrl = new AbortController();
+    inspectAbortRef.current?.abort();
     setErrorMsg(null);
     setCounterfactual(null);
-    setInspection(null);
-    setSelectedCellId(null);
-    fetchHexgrid(selectedCategory, riskFilter)
+    if (!pendingSelectId) {
+      setInspection(null);
+      setSelectedCellId(null);
+    }
+
+    fetchHexgrid(selectedCategory, riskFilter, ctrl.signal)
       .then((res) => setCells(res.cells))
-      .catch((err) => setErrorMsg(String(err)));
-  }, [selectedCategory, riskFilter]);
+      .catch((err) => {
+        if (!isAbortError(err)) setErrorMsg(String(err));
+      });
+
+    return () => ctrl.abort();
+  }, [view, selectedCategory, riskFilter, pendingSelectId]);
 
   const handleSelectCell = useCallback(
-    async (h3Id: string, shouldFly = false) => {
+    async (h3Id: string, shouldFly = false, categoryOverride?: CategoryType) => {
+      const cat = categoryOverride ?? selectedCategory;
+      inspectAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      inspectAbortRef.current = ctrl;
+
       setSelectedCellId(h3Id);
       setCounterfactual(null);
       setLoadingInspect(true);
       setErrorMsg(null);
       try {
-        const res = await inspectCell(h3Id, selectedCategory);
+        const res = await inspectCell(h3Id, cat, ctrl.signal);
         setInspection(res);
         if (shouldFly) {
           setFocusTarget({ lat: res.lat, lon: res.lon, ts: Date.now() });
         }
       } catch (err) {
-        setErrorMsg(String(err));
+        if (!isAbortError(err)) setErrorMsg(String(err));
       } finally {
-        setLoadingInspect(false);
+        if (inspectAbortRef.current === ctrl) {
+          setLoadingInspect(false);
+        }
       }
     },
     [selectedCategory]
   );
+
+  // Auto-inspect cell when navigated with ?h3=...
+  useEffect(() => {
+    if (view === "workspace" && pendingSelectId) {
+      const targetId = pendingSelectId;
+      setPendingSelectId(null);
+      void handleSelectCell(targetId, true, selectedCategory);
+    }
+  }, [view, pendingSelectId, selectedCategory, handleSelectCell]);
+
+  const navigateToWorkspace = useCallback(
+    (opts?: { category?: CategoryType; h3Id?: string }) => {
+      const nextCat = opts?.category ?? selectedCategory;
+      const params = new URLSearchParams({ kategori: nextCat });
+      if (opts?.h3Id) params.set("h3", opts.h3Id);
+      window.history.pushState(null, "", `/cek-lokasi?${params.toString()}`);
+      setSelectedCategory(nextCat);
+      setPendingSelectId(opts?.h3Id ?? null);
+      setView("workspace");
+    },
+    [selectedCategory]
+  );
+
+  const navigateToLanding = useCallback(() => {
+    window.history.pushState(null, "", "/");
+    setView("landing");
+  }, []);
 
   const handleRunCounterfactual = useCallback(async () => {
     if (!selectedCellId) return;
@@ -94,56 +232,147 @@ export function App() {
     await handleSelectCell(saturated.h3_id, true);
   }, [cells, handleSelectCell]);
 
-  return (
-    <div className="flex h-screen w-screen flex-col bg-slate-950 text-slate-100">
-      <TopControlBar
-        categories={categories}
-        selectedCategory={selectedCategory}
-        onSelectCategory={setSelectedCategory}
-        riskFilter={riskFilter}
-        onChangeRiskFilter={setRiskFilter}
-        extruded={extruded}
-        onToggleExtruded={() => setExtruded((v) => !v)}
-        showPois={showPois}
-        onToggleShowPois={() => setShowPois((v) => !v)}
-        onDemoHighestRisk={handleDemoHighestRisk}
-        cellCount={cells.length}
-      />
+  const handleDemoBestOpportunity = useCallback(async () => {
+    if (cells.length === 0) return;
+    const comfortable = cells.filter((c) => c.cannibalization_risk < 45);
+    const pool = comfortable.length > 0 ? comfortable : cells;
+    const best = [...pool].sort((a, b) => b.net_feasibility - a.net_feasibility)[0];
+    await handleSelectCell(best.h3_id, true);
+  }, [cells, handleSelectCell]);
 
-      {errorMsg && (
-        <div className="z-30 flex items-center gap-2 bg-rose-950/90 px-4 py-2 text-xs text-rose-200 border-b border-rose-800">
-          <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
-          <span className="truncate">{errorMsg}</span>
+  const handleToggleSaveCompare = useCallback((item: InspectResponse) => {
+    setSavedLocations((prev) => {
+      const exists = prev.some(
+        (s) => s.h3_id === item.h3_id && s.category === item.category
+      );
+      if (exists) {
+        return prev.filter((s) => !(s.h3_id === item.h3_id && s.category === item.category));
+      }
+      if (prev.length >= 3) return prev;
+      return [...prev, item];
+    });
+  }, []);
+
+  const handleSelectSearchResult = useCallback(
+    (item: SearchResultItem) => {
+      void handleSelectCell(item.h3_id, true);
+    },
+    [handleSelectCell]
+  );
+
+  const isCurrentSaved = Boolean(
+    inspection &&
+      savedLocations.some(
+        (s) => s.h3_id === inspection.h3_id && s.category === inspection.category
+      )
+  );
+
+  return (
+    <>
+      {view === "landing" ? (
+        <LandingPage
+          theme={theme}
+          onToggleTheme={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
+          categories={categories}
+          onOpenWorkspace={navigateToWorkspace}
+          onOpenDataModal={() => setShowBenchmarks(true)}
+        />
+      ) : (
+        <div className="flex h-screen w-screen flex-col overflow-hidden bg-stone-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+          <TopControlBar
+            categories={categories}
+            selectedCategory={selectedCategory}
+            onSelectCategory={(cat) => {
+              setPendingSelectId(null);
+              setSelectedCategory(cat);
+            }}
+            riskFilter={riskFilter}
+            onChangeRiskFilter={setRiskFilter}
+            extruded={extruded}
+            onToggleExtruded={() => setExtruded((v) => !v)}
+            showPois={showPois}
+            onToggleShowPois={() => setShowPois((v) => !v)}
+            theme={theme}
+            onToggleTheme={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
+            onDemoHighestRisk={handleDemoHighestRisk}
+            onOpenBenchmarks={() => setShowBenchmarks(true)}
+            onGoHome={navigateToLanding}
+            onSelectSearchResult={handleSelectSearchResult}
+            cellCount={cells.length}
+          />
+
+          {errorMsg && (
+            <div className="z-30 flex items-center gap-2 border-b border-rose-200 bg-rose-50 px-4 py-2 text-xs text-rose-700 dark:border-rose-800 dark:bg-rose-950/90 dark:text-rose-200">
+              <AlertCircle className="h-4 w-4 shrink-0 text-rose-500 dark:text-rose-400" />
+              <span className="truncate">{errorMsg}</span>
+            </div>
+          )}
+
+          <main className="relative flex flex-1 min-h-0 overflow-hidden">
+            <SoloHexMap
+              theme={theme}
+              cells={cells}
+              selectedCellId={selectedCellId}
+              onSelectCell={(id) => handleSelectCell(id, false)}
+              extruded={extruded}
+              showPois={showPois}
+              nearbyPois={inspection?.nearby_pois ?? []}
+              counterfactual={counterfactual}
+              boundaryGeoJson={boundaryGeoJson}
+              focusTarget={focusTarget}
+              savedCount={savedLocations.length}
+              onOpenCompare={() => setShowCompare(true)}
+              onClearSaved={() => setSavedLocations([])}
+            />
+
+            <InspectorDrawer
+              inspection={inspection}
+              loadingInspect={loadingInspect}
+              counterfactual={counterfactual}
+              loadingCounterfactual={loadingCounterfactual}
+              onRunCounterfactual={handleRunCounterfactual}
+              onJumpToCell={(id) => handleSelectCell(id, true)}
+              onDemoHighestRisk={handleDemoHighestRisk}
+              onDemoBestOpportunity={handleDemoBestOpportunity}
+              isSavedForCompare={isCurrentSaved}
+              savedCount={savedLocations.length}
+              onToggleSaveCompare={handleToggleSaveCompare}
+              onClose={() => {
+                inspectAbortRef.current?.abort();
+                setSelectedCellId(null);
+                setInspection(null);
+                setCounterfactual(null);
+              }}
+            />
+          </main>
         </div>
       )}
 
-      <main className="relative flex flex-1 min-h-0 overflow-hidden">
-        <SoloHexMap
-          cells={cells}
-          selectedCellId={selectedCellId}
-          onSelectCell={(id) => handleSelectCell(id, false)}
-          extruded={extruded}
-          showPois={showPois}
-          nearbyPois={inspection?.nearby_pois ?? []}
-          counterfactual={counterfactual}
-          focusTarget={focusTarget}
-        />
+      <CompareModal
+        open={showCompare}
+        onClose={() => setShowCompare(false)}
+        items={savedLocations}
+        onRemove={(h3Id, cat) =>
+          setSavedLocations((prev) =>
+            prev.filter((s) => !(s.h3_id === h3Id && s.category === cat))
+          )
+        }
+        onClear={() => setSavedLocations([])}
+        onJumpTo={(h3Id, cat) => {
+          setSelectedCategory(cat);
+          setPendingSelectId(h3Id);
+          setView("workspace");
+        }}
+      />
 
-        <InspectorDrawer
-          inspection={inspection}
-          loadingInspect={loadingInspect}
-          counterfactual={counterfactual}
-          loadingCounterfactual={loadingCounterfactual}
-          onRunCounterfactual={handleRunCounterfactual}
-          onJumpToCell={(id) => handleSelectCell(id, true)}
-          onClose={() => {
-            setSelectedCellId(null);
-            setInspection(null);
-            setCounterfactual(null);
-          }}
-        />
-      </main>
-    </div>
+      <BenchmarkModal
+        open={showBenchmarks}
+        onClose={() => setShowBenchmarks(false)}
+        categories={categories}
+        selectedCategory={selectedCategory}
+        onSelectCategory={setSelectedCategory}
+      />
+    </>
   );
 }
 

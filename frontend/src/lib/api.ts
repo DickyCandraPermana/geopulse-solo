@@ -1,10 +1,13 @@
 import type {
+  BoundaryResponse,
   CategoryMetrics,
   CategoryType,
   CounterfactualResponse,
   HexgridResponse,
   InspectResponse,
+  ModelBenchmark,
   RiskFilterType,
+  SearchResultItem,
 } from "../types/geopulse";
 
 const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined) ?? "";
@@ -22,20 +25,43 @@ export function fetchCategories(): Promise<CategoryMetrics[]> {
   return requestJson<CategoryMetrics[]>("/api/v1/categories");
 }
 
+export function fetchBenchmarks(category?: CategoryType): Promise<ModelBenchmark[]> {
+  const qs = category ? `?${new URLSearchParams({ category }).toString()}` : "";
+  return requestJson<ModelBenchmark[]>(`/api/v1/benchmarks${qs}`);
+}
+
+export function fetchBoundary(): Promise<BoundaryResponse> {
+  return requestJson<BoundaryResponse>("/api/v1/boundary");
+}
+
+export function searchLocations(
+  query: string,
+  limit = 8,
+  signal?: AbortSignal
+): Promise<SearchResultItem[]> {
+  const params = new URLSearchParams({ q: query, limit: String(limit) });
+  return requestJson<SearchResultItem[]>(`/api/v1/search?${params.toString()}`, { signal });
+}
+
 export function fetchHexgrid(
   category: CategoryType,
-  riskFilter: RiskFilterType = "all"
+  riskFilter: RiskFilterType = "all",
+  signal?: AbortSignal
 ): Promise<HexgridResponse> {
   const params = new URLSearchParams({ category, risk_filter: riskFilter });
-  return requestJson<HexgridResponse>(`/api/v1/hexgrid?${params.toString()}`);
+  return requestJson<HexgridResponse>(`/api/v1/hexgrid?${params.toString()}`, { signal });
 }
 
 export function inspectCell(
   h3Id: string,
-  category: CategoryType
+  category: CategoryType,
+  signal?: AbortSignal
 ): Promise<InspectResponse> {
   const params = new URLSearchParams({ category });
-  return requestJson<InspectResponse>(`/api/v1/inspect/${encodeURIComponent(h3Id)}?${params.toString()}`);
+  return requestJson<InspectResponse>(
+    `/api/v1/inspect/${encodeURIComponent(h3Id)}?${params.toString()}`,
+    { signal }
+  );
 }
 
 export function findCounterfactual(

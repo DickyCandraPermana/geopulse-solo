@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -16,6 +16,7 @@ class CategoryMetrics(BaseModel):
     pr_auc: float
     ndcg_at_10: float
     morans_i: float
+    morans_p_value: float
     n_cells: int
     n_positive: int
     overture_release: str
@@ -38,6 +39,7 @@ class HexCellSummary(BaseModel):
     road_segments: int
     suitability_score: float
     cannibalization_risk: float
+    post_entry_market_share: float
     net_feasibility: float
     decision_status: str
 
@@ -75,6 +77,8 @@ class InspectResponse(BaseModel):
     lon: float
     suitability_score: float
     cannibalization_risk: float
+    post_entry_market_share: float
+    captured_demand_post_entry: float
     net_feasibility: float
     decision_status: str
     target_count: int
@@ -83,9 +87,15 @@ class InspectResponse(BaseModel):
     edu_count: int
     food_non_target: int
     retail_count: int
+    office_health_count: int
+    building_count: int
+    res_buildings: int
+    comm_buildings: int
+    building_coverage: float
     road_segments: int
     major_roads: int
-    oneway_ratio: float
+    residential_roads: int
+    restricted_road_ratio: float
     huff_comp_index_lto: float
     demand_pull_2km: float
     supply_demand_ratio: float
@@ -107,6 +117,7 @@ class CounterfactualCellSummary(BaseModel):
     lon: float
     suitability_score: float
     cannibalization_risk: float
+    post_entry_market_share: float
     net_feasibility: float
     decision_status: str
 
@@ -126,4 +137,33 @@ class CounterfactualResponse(BaseModel):
     est_travel_min: float
     net_gain: float
     risk_reduction: float
+    market_share_gain: float
+    captured_demand_gain_pct: float
+    is_already_optimal: bool
     top_shap_deltas: list[ShapDeltaItem]
+
+
+class ModelBenchmark(BaseModel):
+    category: CategoryType
+    model_name: str
+    feature_set: str
+    roc_auc: float
+    pr_auc: float
+    ndcg_at_10: float
+    brier_score: float
+    morans_i: float
+
+
+class BoundaryResponse(BaseModel):
+    name: str
+    area_km2: float
+    geojson: dict[str, Any]
+
+
+class SearchResultItem(BaseModel):
+    kind: Literal["zone", "poi"]
+    label: str
+    sublabel: str
+    h3_id: str
+    lat: float
+    lon: float
