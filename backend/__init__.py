@@ -1,0 +1,1 @@
+"""GeoPulse Surakarta FastAPI package."""

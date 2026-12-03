@@ -1,0 +1,91 @@
+"""FastAPI geospatial telemetry service for GeoPulse Surakarta."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
+
+from backend.schemas import (
+    CategoryMetrics,
+    CategoryType,
+    CounterfactualRequest,
+    CounterfactualResponse,
+    HealthResponse,
+    HexgridResponse,
+    InspectResponse,
+)
+from backend.services.spatial import SpatialService
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+DB_PATH = ROOT_DIR / "data" / "processed" / "geopulse_solo.duckdb"
+
+app = FastAPI(
+    title="GeoPulse Surakarta API",
+    description="Uber H3 Spatial Suitability, Cannibalization Risk & TreeSHAP Counterfactual API",
+    version="0.1.0",
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:4173",
+        "http://127.0.0.1:4173",
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+service = SpatialService(DB_PATH)
+
+
+@app.get("/api/v1/health", response_model=HealthResponse)
+def health() -> HealthResponse:
+    if not DB_PATH.exists():
+        raise HTTPException(status_code=503, detail="DuckDB store not built. Run pipelines/build_duckdb_store.py.")
+    return HealthResponse(
+        status="ok",
+        db_path=str(DB_PATH.relative_to(ROOT_DIR)),
+        categories=service.get_categories_metrics(),
+    )
+
+
+@app.get("/api/v1/categories", response_model=list[CategoryMetrics])
+def categories() -> list[CategoryMetrics]:
+    return service.get_categories_metrics()
+
+
+@app.get("/api/v1/hexgrid", response_model=HexgridResponse)
+def hexgrid(
+    category: CategoryType = Query(default="coffee_shop"),
+    risk_filter: str = Query(default="all", pattern="^(all|low|moderate|high)$"),
+) -> HexgridResponse:
+    cells = service.get_hexgrid(category=category, risk_filter=risk_filter)
+    return HexgridResponse(category=category, count=len(cells), cells=cells)
+
+
+@app.get("/api/v1/inspect/{h3_id}", response_model=InspectResponse)
+def inspect(
+    h3_id: str,
+    category: CategoryType = Query(default="coffee_shop"),
+) -> InspectResponse:
+    res = service.inspect_cell(h3_id=h3_id, category=category)
+    if res is None:
+        raise HTTPException(status_code=404, detail=f"H3 cell '{h3_id}' not found for category '{category}'.")
+    return res
+
+
+@app.post("/api/v1/counterfactual", response_model=CounterfactualResponse)
+def counterfactual(payload: CounterfactualRequest) -> CounterfactualResponse:
+    res = service.find_counterfactual(
+        h3_id=payload.h3_id,
+        category=payload.category,
+        max_shift_meters=payload.max_shift_meters,
+    )
+    if res is None:
+        raise HTTPException(status_code=404, detail="No counterfactual candidate found within shift radius.")
+    return res
