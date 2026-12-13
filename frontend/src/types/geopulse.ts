@@ -59,6 +59,12 @@ export interface NearbyPoi {
   lon: number;
   distance_m: number;
   confidence: number;
+  source: string;
+  address: string;
+  phone: string;
+  website: string;
+  social: string;
+  updated_at: string;
 }
 
 export interface InspectResponse {
@@ -90,6 +96,10 @@ export interface InspectResponse {
   retail_count: number;
   office_health_count: number;
   est_population: number;
+  wp_pop_2025: number;
+  wp_youth_15_34: number;
+  wp_youth_share: number;
+  viirs_ntl_2025: number;
   kos_dorm_count: number;
   dist_campus_km: number;
   building_count: number;
@@ -158,6 +168,15 @@ export interface BoundaryResponse {
   name: string;
   area_km2: number;
   geojson: Record<string, unknown>;
+}
+
+export interface ShiftArrival {
+  originH3Id: string;
+  originZone: string;
+  targetH3Id: string;
+  distanceM: number;
+  netGain: number;
+  riskReduction: number;
 }
 
 export interface SearchResultItem {

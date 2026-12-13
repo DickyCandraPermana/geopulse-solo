@@ -21,6 +21,7 @@ import type {
   InspectResponse,
   RiskFilterType,
   SearchResultItem,
+  ShiftArrival,
 } from "./types/geopulse";
 
 const COMPARE_STORAGE_KEY = "lokapas-compare-v1";
@@ -90,6 +91,7 @@ export function App() {
 
   const [counterfactual, setCounterfactual] = useState<CounterfactualResponse | null>(null);
   const [loadingCounterfactual, setLoadingCounterfactual] = useState(false);
+  const [arrivedFromShift, setArrivedFromShift] = useState<ShiftArrival | null>(null);
 
   const [focusTarget, setFocusTarget] = useState<{ lat: number; lon: number; ts: number } | null>(
     null
@@ -143,6 +145,7 @@ export function App() {
     inspectAbortRef.current?.abort();
     setErrorMsg(null);
     setCounterfactual(null);
+    setArrivedFromShift(null);
     if (!pendingSelectId) {
       setInspection(null);
       setSelectedCellId(null);
@@ -158,7 +161,12 @@ export function App() {
   }, [view, selectedCategory, riskFilter, pendingSelectId]);
 
   const handleSelectCell = useCallback(
-    async (h3Id: string, shouldFly = false, categoryOverride?: CategoryType) => {
+    async (
+      h3Id: string,
+      shouldFly = false,
+      categoryOverride?: CategoryType,
+      shiftMeta: ShiftArrival | null = null
+    ) => {
       const cat = categoryOverride ?? selectedCategory;
       inspectAbortRef.current?.abort();
       const ctrl = new AbortController();
@@ -166,6 +174,7 @@ export function App() {
 
       setSelectedCellId(h3Id);
       setCounterfactual(null);
+      setArrivedFromShift(shiftMeta);
       setLoadingInspect(true);
       setErrorMsg(null);
       try {
@@ -284,17 +293,11 @@ export function App() {
             selectedCategory={selectedCategory}
             onSelectCategory={(cat) => {
               setPendingSelectId(null);
+              setArrivedFromShift(null);
               setSelectedCategory(cat);
             }}
-            riskFilter={riskFilter}
-            onChangeRiskFilter={setRiskFilter}
-            extruded={extruded}
-            onToggleExtruded={() => setExtruded((v) => !v)}
-            showPois={showPois}
-            onToggleShowPois={() => setShowPois((v) => !v)}
             theme={theme}
             onToggleTheme={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
-            onDemoHighestRisk={handleDemoHighestRisk}
             onOpenBenchmarks={() => setShowBenchmarks(true)}
             onGoHome={navigateToLanding}
             onSelectSearchResult={handleSelectSearchResult}
@@ -314,8 +317,15 @@ export function App() {
               cells={cells}
               selectedCellId={selectedCellId}
               onSelectCell={(id) => handleSelectCell(id, false)}
+              riskFilter={riskFilter}
+              onChangeRiskFilter={(rf) => {
+                setArrivedFromShift(null);
+                setRiskFilter(rf);
+              }}
               extruded={extruded}
+              onToggleExtruded={() => setExtruded((v) => !v)}
               showPois={showPois}
+              onToggleShowPois={() => setShowPois((v) => !v)}
               nearbyPois={inspection?.nearby_pois ?? []}
               counterfactual={counterfactual}
               boundaryGeoJson={boundaryGeoJson}
@@ -330,18 +340,22 @@ export function App() {
               loadingInspect={loadingInspect}
               counterfactual={counterfactual}
               loadingCounterfactual={loadingCounterfactual}
+              arrivedFromShift={arrivedFromShift}
               onRunCounterfactual={handleRunCounterfactual}
-              onJumpToCell={(id) => handleSelectCell(id, true)}
+              onJumpToCell={(id, shiftMeta) => handleSelectCell(id, true, undefined, shiftMeta ?? null)}
+              onFocusPoint={(lat, lon) => setFocusTarget({ lat, lon, ts: Date.now() })}
               onDemoHighestRisk={handleDemoHighestRisk}
               onDemoBestOpportunity={handleDemoBestOpportunity}
               isSavedForCompare={isCurrentSaved}
               savedCount={savedLocations.length}
               onToggleSaveCompare={handleToggleSaveCompare}
+              onOpenCompare={() => setShowCompare(true)}
               onClose={() => {
                 inspectAbortRef.current?.abort();
                 setSelectedCellId(null);
                 setInspection(null);
                 setCounterfactual(null);
+                setArrivedFromShift(null);
               }}
             />
           </main>

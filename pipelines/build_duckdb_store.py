@@ -139,6 +139,54 @@ POI_ROADS_BUILDINGS_POP_FEATURES = POI_ROADS_BUILDINGS_FEATURES + [
 ]
 
 
+def _normalize_url(val: object) -> str:
+    s = str(val or "").strip()
+    if not s or s.lower() in ("none", "nan", "null"):
+        return ""
+    if s.startswith(("http://", "https://")):
+        return s
+    return f"https://{s}"
+
+
+def _normalize_social(instagram: object = "", facebook_id: object = "", raw_social: object = "") -> str:
+    raw = str(raw_social or "").strip()
+    if raw and raw.lower() not in ("none", "nan", "null"):
+        return _normalize_url(raw)
+    ig = str(instagram or "").strip()
+    if ig and ig.lower() not in ("none", "nan", "null"):
+        if ig.startswith(("http://", "https://")):
+            return ig
+        handle = ig.lstrip("@").strip("/")
+        if handle:
+            return f"https://instagram.com/{handle}"
+    fb = str(facebook_id or "").strip()
+    if fb and fb.lower() not in ("none", "nan", "null", "0"):
+        if fb.startswith(("http://", "https://")):
+            return fb
+        return f"https://facebook.com/{fb}"
+    return ""
+
+
+def _extract_osm_contact_meta(tags: dict) -> dict[str, str]:
+    addr_full = str(tags.get("addr:full") or "").strip()
+    if not addr_full:
+        street = str(tags.get("addr:street") or "").strip()
+        houseno = str(tags.get("addr:housenumber") or "").strip()
+        addr_full = f"{street} {houseno}".strip()
+    phone = str(tags.get("contact:phone") or tags.get("phone") or "").strip()
+    website = _normalize_url(tags.get("contact:website") or tags.get("website") or "")
+    ig = str(tags.get("contact:instagram") or tags.get("instagram") or "").strip()
+    fb = str(tags.get("contact:facebook") or tags.get("facebook") or "").strip()
+    social = _normalize_social(instagram=ig, raw_social=fb if fb.startswith("http") else "")
+    return {
+        "address": addr_full,
+        "phone": phone,
+        "website": website,
+        "social": social,
+        "updated_at": "",
+    }
+
+
 def _haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     r = 6371000.0
     p1, p2 = math.radians(lat1), math.radians(lat2)
@@ -303,6 +351,7 @@ out center tags;
                 "lon": float(lon),
                 "lat": float(lat),
                 "osm_building": bld,
+                **_extract_osm_contact_meta(tags),
             }
         )
 
@@ -666,6 +715,40 @@ def enrich_cells_with_pemkot_surakarta(cells: pd.DataFrame, df_places: pd.DataFr
     return cells
 
 
+def enrich_cells_with_carto_do(cells: pd.DataFrame) -> pd.DataFrame:
+    """Merge CARTO Data Observatory public context (WorldPop 2025 Age/Sex & VIIRS NTL 2025) into cells."""
+    wp_path = RAW_DIR / "carto_do_worldpop_2025_h9.parquet"
+    ntl_path = RAW_DIR / "carto_do_viirs_ntl_2025_h8.parquet"
+
+    if wp_path.exists():
+        df_wp = pd.read_parquet(wp_path)[["h3_id", "wp_pop_2025", "wp_youth_15_34", "wp_youth_share"]]
+        cells = cells.merge(df_wp, on="h3_id", how="left")
+    else:
+        cells["wp_pop_2025"] = 0.0
+        cells["wp_youth_15_34"] = 0.0
+        cells["wp_youth_share"] = 0.0
+
+    if ntl_path.exists():
+        df_ntl = pd.read_parquet(ntl_path)[["h3_8", "viirs_ntl_avg"]].rename(
+            columns={"viirs_ntl_avg": "viirs_ntl_2025"}
+        )
+        cells = cells.merge(df_ntl, on="h3_8", how="left")
+    else:
+        cells["viirs_ntl_2025"] = 0.0
+
+    for col in ("wp_pop_2025", "wp_youth_15_34", "wp_youth_share", "viirs_ntl_2025"):
+        cells[col] = pd.to_numeric(cells[col], errors="coerce").fillna(0.0).astype(float)
+
+    core_wp = int(cells.loc[cells["is_core"], "wp_pop_2025"].sum())
+    core_youth = int(cells.loc[cells["is_core"], "wp_youth_15_34"].sum())
+    core_ntl = float(cells.loc[cells["is_core"], "viirs_ntl_2025"].mean())
+    print(
+        f"[ETL] Enriched CARTO DO 2025 context | Core WorldPop={core_wp:,} "
+        f"| Youth 15-34={core_youth:,} | Mean VIIRS NTL={core_ntl:.2f} nW"
+    )
+    return cells
+
+
 def fetch_or_load_raw() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, dict]:
     RAW_DIR.mkdir(parents=True, exist_ok=True)
     places_cache = RAW_DIR / "overture_places_solo.parquet"
@@ -673,8 +756,13 @@ def fetch_or_load_raw() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, dict]
     buildings_cache = RAW_DIR / "overture_buildings_solo.parquet"
     boundary_cache = RAW_DIR / "surakarta_boundary.geojson"
 
+    places_has_meta = False
+    if places_cache.exists():
+        import pyarrow.parquet as pq
+        places_has_meta = "address" in pq.read_schema(places_cache).names
+
     need_s3 = not (
-        places_cache.exists()
+        places_has_meta
         and roads_cache.exists()
         and buildings_cache.exists()
         and boundary_cache.exists()
@@ -688,16 +776,13 @@ def fetch_or_load_raw() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, dict]
             "SET s3_region='us-west-2'; SET geometry_always_xy = true;"
         )
 
-    if places_cache.exists() and roads_cache.exists():
-        print("[ETL] Loading cached Overture places & roads from data/raw/...")
+    if places_has_meta:
+        print("[ETL] Loading cached Overture places from data/raw/...")
         df_places = pd.read_parquet(places_cache)
-        df_roads = pd.read_parquet(roads_cache)
     else:
         assert con is not None
-        print(f"[ETL] Querying Overture Maps {OVERTURE_RELEASE} places & roads via DuckDB S3...")
+        print(f"[ETL] Querying Overture Maps {OVERTURE_RELEASE} places via DuckDB S3...")
         places_url = f"s3://overturemaps-us-west-2/release/{OVERTURE_RELEASE}/theme=places/type=place/*"
-        roads_url = f"s3://overturemaps-us-west-2/release/{OVERTURE_RELEASE}/theme=transportation/type=segment/*"
-
         places_query = f"""
         SELECT
             id,
@@ -706,12 +791,31 @@ def fetch_or_load_raw() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, dict]
             coalesce(taxonomy.primary, '') AS taxonomy_primary,
             coalesce(confidence, 0.5) AS confidence,
             (bbox.xmin + bbox.xmax) / 2.0 AS lon,
-            (bbox.ymin + bbox.ymax) / 2.0 AS lat
+            (bbox.ymin + bbox.ymax) / 2.0 AS lat,
+            coalesce(addresses[1].freeform, '') AS address,
+            coalesce(phones[1], '') AS phone,
+            coalesce(websites[1], '') AS website,
+            coalesce(socials[1], '') AS social,
+            coalesce(left(cast(sources[1].update_time AS VARCHAR), 10), '') AS updated_at
         FROM read_parquet('{places_url}', filename=true, hive_partitioning=1)
         WHERE bbox.xmin >= {BUF_BBOX['xmin']} AND bbox.xmax <= {BUF_BBOX['xmax']}
           AND bbox.ymin >= {BUF_BBOX['ymin']} AND bbox.ymax <= {BUF_BBOX['ymax']}
         """
+        df_places = con.execute(places_query).df()
+        df_places["address"] = df_places["address"].fillna("").astype(str).str.strip()
+        df_places["phone"] = df_places["phone"].fillna("").astype(str).str.strip()
+        df_places["website"] = df_places["website"].map(_normalize_url)
+        df_places["social"] = df_places["social"].map(lambda s: _normalize_social(raw_social=s))
+        df_places["updated_at"] = df_places["updated_at"].fillna("").astype(str).str.slice(0, 10)
+        df_places.to_parquet(places_cache, index=False)
 
+    if roads_cache.exists():
+        print("[ETL] Loading cached Overture roads from data/raw/...")
+        df_roads = pd.read_parquet(roads_cache)
+    else:
+        assert con is not None
+        print(f"[ETL] Querying Overture Maps {OVERTURE_RELEASE} roads via DuckDB S3...")
+        roads_url = f"s3://overturemaps-us-west-2/release/{OVERTURE_RELEASE}/theme=transportation/type=segment/*"
         roads_query = f"""
         SELECT
             id,
@@ -725,10 +829,7 @@ def fetch_or_load_raw() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, dict]
           AND bbox.xmin >= {BUF_BBOX['xmin']} AND bbox.xmax <= {BUF_BBOX['xmax']}
           AND bbox.ymin >= {BUF_BBOX['ymin']} AND bbox.ymax <= {BUF_BBOX['ymax']}
         """
-
-        df_places = con.execute(places_query).df()
         df_roads = con.execute(roads_query).df()
-        df_places.to_parquet(places_cache, index=False)
         df_roads.to_parquet(roads_cache, index=False)
 
     if buildings_cache.exists():
@@ -906,8 +1007,10 @@ def fetch_or_load_fsq_places() -> pd.DataFrame:
     """Fetch or load active Foursquare Open Source Places (Apache 2.0) in the Surakarta buffer."""
     fsq_cache = RAW_DIR / "fsq_places_solo.parquet"
     if fsq_cache.exists():
-        print("[ETL] Loading cached Foursquare OS Places from data/raw/...")
-        return pd.read_parquet(fsq_cache)
+        import pyarrow.parquet as pq
+        if "address" in pq.read_schema(fsq_cache).names:
+            print("[ETL] Loading cached Foursquare OS Places from data/raw/...")
+            return pd.read_parquet(fsq_cache)
 
     hf_token = (os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN") or "").strip()
     con = duckdb.connect()
@@ -926,6 +1029,11 @@ def fetch_or_load_fsq_places() -> pd.DataFrame:
                 longitude AS lon,
                 date_created,
                 date_refreshed,
+                coalesce(address, '') AS address,
+                coalesce(tel, '') AS phone,
+                coalesce(website, '') AS website,
+                coalesce(instagram, '') AS instagram,
+                coalesce(cast(facebook_id AS VARCHAR), '') AS facebook_id,
                 array_to_string(coalesce(fsq_category_labels, []), ' | ') AS fsq_categories,
                 (tel IS NOT NULL OR website IS NOT NULL OR instagram IS NOT NULL) AS has_contact
             FROM read_parquet('{FSQ_HF_URL}')
@@ -949,6 +1057,11 @@ def fetch_or_load_fsq_places() -> pd.DataFrame:
                 longitude AS lon,
                 date_created,
                 date_refreshed,
+                coalesce(address, '') AS address,
+                coalesce(tel, '') AS phone,
+                coalesce(website, '') AS website,
+                coalesce(instagram, '') AS instagram,
+                coalesce(cast(facebook_id AS VARCHAR), '') AS facebook_id,
                 array_to_string(coalesce(fsq_category_labels, []), ' | ') AS fsq_categories,
                 (tel IS NOT NULL OR website IS NOT NULL OR instagram IS NOT NULL) AS has_contact
             FROM read_parquet('{FSQ_FALLBACK_URL}')
@@ -966,6 +1079,7 @@ def fetch_or_load_fsq_places() -> pd.DataFrame:
         if mapped is None:
             continue
         bc, tp = mapped
+        ref_str = str(r["date_refreshed"] or "").strip()
         rows.append(
             {
                 "id": f"fsq_{r['fsq_place_id']}",
@@ -976,8 +1090,13 @@ def fetch_or_load_fsq_places() -> pd.DataFrame:
                 "lon": float(r["lon"]),
                 "lat": float(r["lat"]),
                 "osm_building": "",
-                "date_refreshed": str(r["date_refreshed"]),
+                "date_refreshed": ref_str,
                 "fsq_release": release_tag,
+                "address": str(r["address"] or "").strip(),
+                "phone": str(r["phone"] or "").strip(),
+                "website": _normalize_url(r["website"]),
+                "social": _normalize_social(instagram=r["instagram"], facebook_id=r["facebook_id"]),
+                "updated_at": ref_str[:10],
             }
         )
 
@@ -993,8 +1112,10 @@ def fetch_or_load_pemkot_wfs_pois() -> pd.DataFrame:
     """Fetch or load official Pemkot Surakarta WFS point POIs (stations, terminals, health labs, tourism)."""
     wfs_poi_cache = RAW_DIR / "surakarta_wfs_pois.parquet"
     if wfs_poi_cache.exists():
-        print("[ETL] Loading cached official Pemkot Surakarta WFS POIs from data/raw/...")
-        return pd.read_parquet(wfs_poi_cache)
+        import pyarrow.parquet as pq
+        if "address" in pq.read_schema(wfs_poi_cache).names:
+            print("[ETL] Loading cached official Pemkot Surakarta WFS POIs from data/raw/...")
+            return pd.read_parquet(wfs_poi_cache)
 
     print("[ETL] Fetching official Pemkot Surakarta WFS POIs (stations, terminals, health labs, tourism)...")
     layer_specs = [
@@ -1027,6 +1148,11 @@ def fetch_or_load_pemkot_wfs_pois() -> pd.DataFrame:
                     "lon": float(coords[0]),
                     "lat": float(coords[1]),
                     "osm_building": "",
+                    "address": str(props.get("alamat") or "").strip(),
+                    "phone": "",
+                    "website": "",
+                    "social": "",
+                    "updated_at": "",
                 }
             )
 
@@ -1149,6 +1275,7 @@ out center tags;
                 "lon": float(lon),
                 "lat": float(lat),
                 "osm_building": bld,
+                **_extract_osm_contact_meta(tags),
             }
         )
 
@@ -1262,6 +1389,11 @@ def _tag_poi_frame(df: pd.DataFrame, source_name: str) -> pd.DataFrame:
     tagged = df.copy()
     if "osm_building" not in tagged.columns:
         tagged["osm_building"] = ""
+    for col in ("address", "phone", "website", "social", "updated_at"):
+        if col not in tagged.columns:
+            tagged[col] = ""
+        else:
+            tagged[col] = tagged[col].fillna("").astype(str)
     tagged["source"] = source_name
     classified = tagged.apply(classify_poi, axis=1)
     tagged["category_tags"] = [c[0] for c in classified]
@@ -1534,6 +1666,7 @@ def build_base_cells(
         raise RuntimeError(f"Kota Surakarta core population sanity check failed: {core_pop:,} (expected 300k..750k).")
 
     cells = enrich_cells_with_pemkot_surakarta(cells, df_places)
+    cells = enrich_cells_with_carto_do(cells)
 
     print(
         f"[ETL] Buffer cells={len(cells):,} | Official Kota Surakarta core cells={int(cells['is_core'].sum()):,} "
@@ -1980,6 +2113,10 @@ def main() -> None:
             "lat",
             "lon",
             "est_population",
+            "wp_pop_2025",
+            "wp_youth_15_34",
+            "wp_youth_share",
+            "viirs_ntl_2025",
             "kos_dorm_count",
             "dist_campus_km",
             "road_segments",
@@ -2009,6 +2146,11 @@ def main() -> None:
             "lat",
             "lon",
             "source",
+            "address",
+            "phone",
+            "website",
+            "social",
+            "updated_at",
         ]
     ].rename(columns={"id": "poi_id"})
 

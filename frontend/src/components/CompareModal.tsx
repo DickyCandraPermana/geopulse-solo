@@ -129,6 +129,7 @@ export function CompareModal({
                         }`}
                       >
                         {item.net_feasibility.toFixed(0)}/100
+                        {item.net_feasibility === maxNet && " ✓"}
                       </td>
                     ))}
                   </tr>
@@ -146,6 +147,7 @@ export function CompareModal({
                         }`}
                       >
                         {item.suitability_score.toFixed(0)}%
+                        {item.suitability_score === maxSuit && " ✓"}
                       </td>
                     ))}
                   </tr>
@@ -163,6 +165,7 @@ export function CompareModal({
                         }`}
                       >
                         {item.cannibalization_risk.toFixed(0)}%
+                        {item.cannibalization_risk === minRisk && " ✓"}
                       </td>
                     ))}
                   </tr>
@@ -180,6 +183,7 @@ export function CompareModal({
                         }`}
                       >
                         {item.post_entry_market_share.toFixed(0)}%
+                        {item.post_entry_market_share === maxShare && " ✓"}
                       </td>
                     ))}
                   </tr>
@@ -197,6 +201,7 @@ export function CompareModal({
                         }`}
                       >
                         {item.comp_count_1km_lto} gerai
+                        {item.comp_count_1km_lto === minComp && " ✓"}
                       </td>
                     ))}
                   </tr>

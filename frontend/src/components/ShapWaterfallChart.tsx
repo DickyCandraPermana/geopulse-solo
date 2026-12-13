@@ -18,7 +18,7 @@ export function ShapWaterfallChart({ items }: Props) {
             Kenapa Skor Lokasi Ini Segini?
           </h4>
           <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-            Faktor utama yang membuat area ini menarik atau perlu diwaspadai
+            Faktor yang mendukung keramaian dan hal yang menahan skor area ini
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-2.5 text-[10px] font-medium text-slate-500 dark:text-slate-400">

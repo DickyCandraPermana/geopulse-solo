@@ -7,7 +7,6 @@ import {
   Info,
   Loader2,
   PieChart,
-  Sparkles,
   X,
 } from "lucide-react";
 import { BRAND, CATEGORY_UI } from "../config/brand";
@@ -131,29 +130,29 @@ export function BenchmarkModal({
                 Simulasi Porsi Pasar (+1 Gerai)
               </h3>
               <p className="mt-1 text-[11px] leading-relaxed text-slate-600 dark:text-slate-400">
-                Menghitung perkiraan porsi pembeli yang bisa kamu raih jika membuka 1 gerai baru
-                dibandingkan jumlah saingan dalam radius 1 km sekitar lokasi.
+                Menghitung perkiraan porsi pembeli jika kamu membuka 1 gerai baru di titik
+                tersebut, dengan memperhitungkan seluruh saingan dalam radius 1 km.
               </p>
             </div>
 
             <div className="rounded-xl border border-slate-200 bg-stone-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-900/60">
               <div className="mb-2 inline-flex h-7 w-7 items-center justify-center rounded-lg bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300">
-                <Sparkles className="h-4 w-4" />
+                <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
               </div>
               <h3 className="text-xs font-bold text-slate-900 dark:text-white">
                 Alasan yang Transparan
               </h3>
               <p className="mt-1 text-[11px] leading-relaxed text-slate-600 dark:text-slate-400">
-                Setiap skor dilengkapi rincian poin plus dan hal yang perlu diwaspadai, plus saran
-                titik geser terdekat (&lt; 1 km) jika area incaran terlalu padat.
+                Setiap skor disertai rincian faktor pendukung dan penahannya, lengkap dengan saran
+                titik geser di bawah 1 km saat area incaran terlalu padat.
               </p>
             </div>
           </div>
 
           <div className="rounded-xl border border-amber-200/80 bg-amber-50/60 px-3.5 py-2.5 text-[11px] text-amber-900 dark:border-amber-500/20 dark:bg-amber-950/20 dark:text-amber-200">
-            <strong>Catatan survei lapangan:</strong> Skor ini membantu menyaring lokasi paling
-            menjanjikan dengan cepat. Tetap pastikan kondisi fisik ruko, harga sewa, dan izin
-            parkir saat survei langsung.
+            <strong>Catatan survei lapangan:</strong> skor ini membantu menyaring kandidat lokasi
+            dengan cepat. Sebelum sepakat menyewa, tetap periksa kondisi fisik ruko, harga sewa,
+            dan area parkirnya secara langsung.
           </div>
 
           {/* Collapsible Technical Validation Drawer (for Analysts / Thesis Defense) */}

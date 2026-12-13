@@ -69,7 +69,7 @@ Dibatasi maksimal **2 warna inti + 1 aksen hangat** (di luar warna netral dan wa
 ### Aturan Bahasa & Kejujuran Copywriting
 1. **Tanpa tanda hubung panjang (em dash):** Dilarang menulis karakter em dash di teks antarmuka pengguna; gunakan koma, titik, titik dua, atau tanda kurung.
 2. **Tanpa buzzword AI:** Dilarang menulis kata *"AI-Powered"*, *"Revolusioner"*, *"Next-Gen"*, *"Seamless"*, *"Cerdas Tanpa Batas"*.
-3. **Berbasis Data Nyata Saja:** Hanya tampilkan angka yang benar-benar berasal dari data DuckDB saat ini: **469 area di Kota Surakarta**, luas resmi **46,5 km²**, **349.006 tapak bangunan**, **14.193 lokasi & fasilitas**, serta **3 jenis usaha** (*Kedai Kopi*, *Laundry*, *Minimarket*). Dilarang membuat testimoni palsu, logo *"Trusted By"* fiktif, atau klaim persentase keberhasilan omzet.
+3. **Berbasis Data Nyata Saja:** Hanya tampilkan angka yang benar-benar berasal dari data DuckDB saat ini: **469 area di Kota Surakarta**, luas resmi **46,5 km²**, **349.006 tapak bangunan**, **15.875 lokasi & fasilitas**, serta **3 jenis usaha** (*Kedai Kopi*, *Laundry*, *Minimarket*). Dilarang membuat testimoni palsu, logo *"Trusted By"* fiktif, atau klaim persentase keberhasilan omzet.
 4. **Kamus Bahasa Pebisnis (Larangan Jargon di Layar Utama):**
 
 | Field / Konsep Teknis | Terjemahan End-User di UI |

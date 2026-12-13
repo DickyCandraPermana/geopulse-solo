@@ -61,12 +61,22 @@ def test_inspect_has_nonzero_spatial_lags_and_buildings():
     assert 1.0 <= data["perwali_nsr_jt"] <= 5.0
     assert 0.0 <= data["rdtr_comm_share"] <= 1.0
     assert data["bst_stops_500m"] >= 0
+    assert data["wp_pop_2025"] > 0
+    assert data["wp_youth_15_34"] > 0
+    assert 0.0 < data["wp_youth_share"] < 1.0
+    assert data["viirs_ntl_2025"] > 0
 
     # Regression lock: spatial lag features in SHAP must carry real non-zero values
     by_feat = {s["feature"]: s["value"] for s in data["shap_contributions"]}
     lag_vals = [val for feat, val in by_feat.items() if feat.startswith("lag")]
     if lag_vals:
         assert any(v > 0.0 for v in lag_vals)
+
+    assert len(data["nearby_pois"]) > 0
+    for poi in data["nearby_pois"]:
+        assert poi["source"] in {"overture", "foursquare_os", "osm_overpass", "pemkot_wfs"}
+        for key in ("address", "phone", "website", "social", "updated_at"):
+            assert key in poi
 
 
 def test_counterfactual_reduces_risk_and_improves_market_share():
@@ -89,6 +99,25 @@ def test_counterfactual_reduces_risk_and_improves_market_share():
     assert cf_data["risk_reduction"] > 0.0
     assert cf_data["market_share_gain"] > 0.0
     assert len(cf_data["top_shap_deltas"]) == 3
+
+
+def test_counterfactual_optimal_low_risk_cell_stops_loop():
+    grid_resp = client.get("/api/v1/hexgrid?category=coffee_shop&risk_filter=low")
+    assert grid_resp.status_code == 200
+    low_cells = grid_resp.json()["cells"]
+    assert len(low_cells) > 0
+    best_low = max(low_cells, key=lambda c: c["net_feasibility"])
+
+    cf = client.post(
+        "/api/v1/counterfactual",
+        json={
+            "h3_id": best_low["h3_id"],
+            "category": "coffee_shop",
+            "max_shift_meters": 1000,
+        },
+    )
+    assert cf.status_code == 200
+    assert cf.json()["is_already_optimal"] is True
 
 
 def test_benchmarks_boundary_and_404_contracts():

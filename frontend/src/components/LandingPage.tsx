@@ -40,23 +40,23 @@ const CATEGORY_ICONS: Record<CategoryType, typeof Coffee> = {
 const FAQ_ITEMS: { q: string; a: string }[] = [
   {
     q: "Apakah LokaPas gratis dan perlu membuat akun?",
-    a: "Gratis dan langsung bisa dipakai tanpa login. Kamu bisa langsung memilih jenis usaha, mencari patokan di Solo, membandingkan kandidat lokasi, dan menyalin ringkasannya ke WhatsApp.",
+    a: "Gratis dan langsung bisa dipakai tanpa akun. Kamu bisa memilih jenis usaha, mencari patokan di Solo, membandingkan kandidat ruko, lalu menyalin ringkasannya ke WhatsApp.",
   },
   {
     q: "Dari mana data bangunan, jalan, dan tempat usaha Solo berasal?",
-    a: "Seluruh peta menggunakan gabungan data terbuka Overture Maps (rilis November 2026), Foursquare Open Source Places (rilis November 2026, Apache 2.0), OpenStreetMap Overpass, dan Geoportal WFS Pemkot Surakarta yang mencakup 349.006 tapak bangunan, 15.875 tempat usaha dan fasilitas umum di area inti, serta batas resmi wilayah Kota Surakarta seluas 46,5 km².",
+    a: "Seluruh peta memadukan data terbuka Overture Maps (rilis November 2026), Foursquare Open Source Places (rilis November 2026, Apache 2.0), OpenStreetMap Overpass, dan Geoportal WFS Pemkot Surakarta. Gabungan itu memuat 349.006 tapak bangunan, 15.875 tempat usaha serta fasilitas umum di area inti, dan batas resmi Kota Surakarta seluas 46,5 km².",
   },
   {
     q: "Apakah skor tinggi berarti usaha saya pasti langsung ramai?",
-    a: "Skor lokasi menunjukkan kekuatan dukungan lingkungan (kepadatan rumah/kos, kampus, kuliner, dan akses jalan) serta sisa porsi pasar terhadap saingan sekitar. Gunakan hasil ini sebagai saringan awal sebelum survei fisik ruko, parkir, dan harga sewa.",
+    a: "Skor lokasi dihitung dari kondisi sekitar seperti jumlah rumah, kos, sekolah, dan usaha lain, lalu dibandingkan dengan jumlah saingan di radius 1 km. Hasil ini dipakai sebagai saringan awal sebelum kamu mengecek fisik ruko, parkir, dan harga sewanya.",
   },
   {
     q: "Bagaimana cara membandingkan 2 atau 3 calon ruko sekaligus?",
-    a: "Klik setiap area incaran di peta, lalu tekan tombol Simpan Bandingkan. Kumpulan kandidat tersimpan otomatis di browser (maksimal 3 lokasi) dan bisa dibuka berdampingan dari tombol Bandingkan di bawah peta.",
+    a: "Klik area incaran di peta, lalu tekan tombol Bandingkan. Daftar kandidat tersimpan di browser hingga 3 lokasi dan bisa dibuka berdampingan dari tombol Bandingkan di bagian bawah peta.",
   },
   {
     q: "Kenapa cakupannya baru tersedia untuk Kota Solo?",
-    a: "Fokus awal di satu kota memungkinkan kalibrasi model yang teliti sampai ke batas resmi Kota Surakarta (469 area) agar skor tidak tercampur kawasan luar kota yang karakternya berbeda.",
+    a: "Untuk tahap awal, data dikhususkan bagi 469 area di dalam batas resmi Kota Surakarta agar hitungannya sesuai dengan pola kota Solo dan tidak tercampur wilayah kabupaten sekitar.",
   },
 ];
 
@@ -240,8 +240,9 @@ export function LandingPage({
               </h1>
 
               <p className="max-w-xl text-base leading-relaxed text-slate-600 dark:text-slate-300">
-                Jangan taruhkan uang sewa ruko 2 tahun hanya modal feeling. Lihat perkiraan porsi
-                pembeli, kepadatan saingan sekitar, dan saran titik geser kurang dari 1 km.
+                Sebelum membayar sewa ruko untuk satu atau dua tahun, cek dulu seberapa ramai
+                pembelinya dan seberapa padat saingannya. Jika titik incaran sudah terlalu sesak,
+                kamu bisa melihat saran blok tetangga yang lebih lega dalam jarak di bawah 1 km.
               </p>
 
               {/* Instant Entry Form */}
@@ -361,7 +362,7 @@ export function LandingPage({
                       Data Nyata Solo
                     </div>
                     <h2 className="text-base font-extrabold text-slate-900 dark:text-white">
-                      Contoh Beda 2 Titik ({CATEGORY_UI[heroCategory].label})
+                      Perbandingan 2 Titik di Solo ({CATEGORY_UI[heroCategory].label})
                     </h2>
                   </div>
                   <button
@@ -468,8 +469,8 @@ export function LandingPage({
                 Beda tipis di peta, beda jauh nasib omzet bulanan.
               </h2>
               <p className="mt-2 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
-                Banyak usaha berhenti bukan karena produknya kurang enak, tapi karena ruko yang
-                disewa sudah terlalu sesak saingan atau jauh dari kantong pembeli.
+                Sering kali usaha sepi padahal produknya enak, sebab ruko yang disewa terlalu dekat
+                dengan banyak saingan atau jauh dari permukiman pembeli.
               </p>
             </div>
 
@@ -493,22 +494,22 @@ export function LandingPage({
                   <li className="flex items-start gap-2.5">
                     <TrendingUp className="mt-0.5 h-4 w-4 shrink-0 text-teal-600 dark:text-teal-400" />
                     <span>
-                      <strong>Ukur porsi pembeli (+1 gerai):</strong> tahu berapa persen pasar sekitar
-                      yang realistis diraih jika kamu buka di titik itu.
+                      <strong>Ukur porsi pembeli (+1 gerai):</strong> hitung perkiraan porsi pasar
+                      yang realistis jika kamu membuka 1 gerai baru di titik tersebut.
                     </span>
                   </li>
                   <li className="flex items-start gap-2.5">
                     <Compass className="mt-0.5 h-4 w-4 shrink-0 text-teal-600 dark:text-teal-400" />
                     <span>
-                      <strong>Cari lokasi geser &lt; 1 km:</strong> kalau area incaran terlalu padat,
-                      sistem mencarikan blok tetangga yang lebih lega.
+                      <strong>Cari lokasi geser &lt; 1 km:</strong> jika titik incaran terlalu
+                      padat, lihat saran blok tetangga di bawah 1 km yang saingannya lebih sedikit.
                     </span>
                   </li>
                   <li className="flex items-start gap-2.5">
                     <Store className="mt-0.5 h-4 w-4 shrink-0 text-teal-600 dark:text-teal-400" />
                     <span>
-                      <strong>Bandingkan 2 hingga 3 ruko &amp; kirim WA:</strong> simpan kandidat lalu
-                      salin ringkasannya untuk didiskusikan dengan partner usaha.
+                      <strong>Bandingkan 2 hingga 3 ruko &amp; kirim WA:</strong> simpan kandidat
+                      ruko, lalu salin ringkasannya ke WhatsApp untuk dibahas bersama rekan usaha.
                     </span>
                   </li>
                 </ul>
@@ -618,7 +619,7 @@ export function LandingPage({
                     }
                     className="mt-4 inline-flex min-h-[40px] items-center rounded-xl bg-teal-600 px-4 py-2 text-xs font-bold text-white hover:bg-teal-500 transition"
                   >
-                    Inspeksi titik ini di peta
+                    Lihat titik ini di peta
                   </button>
                 </div>
               </>
@@ -673,7 +674,7 @@ export function LandingPage({
                 Sudah punya 2 atau 3 kandidat ruko di Solo?
               </h2>
               <p className="mt-1 text-sm text-teal-100">
-                Cek skornya sekarang, simpan perbandingannya, dan bawa datanya saat diskusi sewa.
+                Cek skornya dulu dan simpan perbandingannya sebagai bahan pertimbangan saat negosiasi sewa.
               </p>
             </div>
             <button

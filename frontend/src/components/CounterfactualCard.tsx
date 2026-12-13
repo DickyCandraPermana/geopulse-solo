@@ -1,13 +1,24 @@
-import { ArrowRight, CheckCircle2, Navigation, Sparkles } from "lucide-react";
+import { ArrowRight, Bookmark, CheckCircle2, Compass, Navigation, Scale } from "lucide-react";
 import { formatHumanDelta, HUMAN_FEATURE_LABELS } from "../config/brand";
-import type { CounterfactualResponse } from "../types/geopulse";
+import type { CounterfactualResponse, ShiftArrival } from "../types/geopulse";
 
 interface Props {
   data: CounterfactualResponse;
-  onJumpToRecommended: (h3Id: string) => void;
+  onJumpToRecommended: (h3Id: string, shiftMeta: ShiftArrival) => void;
+  isSaved?: boolean;
+  savedCount?: number;
+  onSaveCurrent?: () => void;
+  onOpenCompare?: () => void;
 }
 
-export function CounterfactualCard({ data, onJumpToRecommended }: Props) {
+export function CounterfactualCard({
+  data,
+  onJumpToRecommended,
+  isSaved = false,
+  savedCount = 0,
+  onSaveCurrent,
+  onOpenCompare,
+}: Props) {
   const {
     origin,
     recommended_shift,
@@ -20,12 +31,69 @@ export function CounterfactualCard({ data, onJumpToRecommended }: Props) {
     top_shap_deltas,
   } = data;
 
+  if (is_already_optimal) {
+    return (
+      <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5 space-y-2.5 dark:border-emerald-500/30 dark:bg-emerald-950/30">
+        <div className="flex items-start gap-2.5">
+          <CheckCircle2
+            className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400"
+            aria-hidden="true"
+          />
+          <div>
+            <h4 className="text-xs font-bold text-emerald-900 dark:text-emerald-200">
+              Titik Ini Sudah Paling Optimal (&lt; 1 km)
+            </h4>
+            <p className="mt-0.5 text-[11px] leading-relaxed text-emerald-800/90 dark:text-emerald-300/90">
+              Di radius 1 km sekitar sini, titik ini sudah punya keseimbangan terbaik antara
+              keramaian dan kelonggaran saingan.
+            </p>
+          </div>
+        </div>
+        {(onSaveCurrent || onOpenCompare) && (
+          <div className="no-print flex items-center gap-2 pt-0.5">
+            {isSaved && onOpenCompare ? (
+              <button
+                type="button"
+                onClick={onOpenCompare}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-teal-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-teal-500 transition"
+              >
+                <Scale className="h-3.5 w-3.5" aria-hidden="true" />
+                Buka Perbandingan ({savedCount}/3)
+              </button>
+            ) : (
+              onSaveCurrent && (
+                <button
+                  type="button"
+                  onClick={onSaveCurrent}
+                  disabled={savedCount >= 3}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-teal-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-teal-500 disabled:opacity-50 transition"
+                >
+                  <Bookmark className="h-3.5 w-3.5" aria-hidden="true" />
+                  Simpan ke Bandingkan
+                </button>
+              )
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  const shiftMeta: ShiftArrival = {
+    originH3Id: origin.h3_id,
+    originZone: origin.zone_name,
+    targetH3Id: recommended_shift.h3_id,
+    distanceM: shift_distance_m,
+    netGain: net_gain,
+    riskReduction: risk_reduction,
+  };
+
   return (
     <div className="rounded-xl border border-teal-200 bg-teal-50/70 p-3.5 space-y-3 dark:border-teal-500/30 dark:bg-teal-950/30">
       <div className="flex items-start justify-between gap-2">
         <div>
           <div className="flex items-center gap-1.5 text-xs font-bold text-teal-800 dark:text-teal-300">
-            <Sparkles className="h-3.5 w-3.5" />
+            <Compass className="h-3.5 w-3.5" aria-hidden="true" />
             Rekomendasi Geser Lokasi (&lt; 1 km)
           </div>
           <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300">
@@ -40,20 +108,14 @@ export function CounterfactualCard({ data, onJumpToRecommended }: Props) {
           </p>
         </div>
         <button
-          onClick={() => onJumpToRecommended(recommended_shift.h3_id)}
-          className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-teal-600 px-2.5 py-1.5 text-[11px] font-semibold text-white shadow-xs hover:bg-teal-500 dark:bg-teal-500/20 dark:text-teal-200 dark:ring-1 dark:ring-teal-500/40 dark:hover:bg-teal-500/30 transition cursor-pointer"
+          type="button"
+          onClick={() => onJumpToRecommended(recommended_shift.h3_id, shiftMeta)}
+          className="inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-lg bg-teal-600 px-2.5 py-1.5 text-[11px] font-semibold text-white shadow-xs hover:bg-teal-500 dark:bg-teal-600 dark:hover:bg-teal-500 transition"
         >
-          <Navigation className="h-3 w-3" />
-          Lihat Lokasi
+          <Navigation className="h-3 w-3" aria-hidden="true" />
+          Pindah ke Titik Ini
         </button>
       </div>
-
-      {is_already_optimal && (
-        <div className="flex items-center gap-1.5 rounded-lg border border-teal-200 bg-white/80 px-2.5 py-1.5 text-[11px] text-teal-800 dark:border-teal-500/30 dark:bg-slate-900/60 dark:text-teal-200">
-          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-teal-600 dark:text-teal-400" />
-          <span>Lokasi ini sudah termasuk yang paling lega di sekitar sini.</span>
-        </div>
-      )}
 
       <div className="grid grid-cols-3 gap-2 rounded-lg border border-slate-200/80 bg-white p-2.5 text-center shadow-2xs dark:border-slate-800/80 dark:bg-slate-950/70">
         <div>
@@ -134,7 +196,7 @@ export function CounterfactualCard({ data, onJumpToRecommended }: Props) {
                     : "bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300"
                 }`}
               >
-                {d.delta_shap >= 0 ? "Lebih Baik" : "Trade-off"}
+                {d.delta_shap >= 0 ? "Lebih baik" : "Lebih rendah"}
               </span>
             </div>
             <p className="mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">

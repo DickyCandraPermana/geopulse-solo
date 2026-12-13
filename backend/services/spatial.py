@@ -333,6 +333,7 @@ class SpatialService:
                        c.commercial_zone_tier, c.commercial_zone_source,
                        c.rdtr_res_share, c.dist_ppk_km,
                        c.lat, c.lon,
+                       c.wp_pop_2025, c.wp_youth_15_34, c.wp_youth_share, c.viirs_ntl_2025,
                        c.building_count, c.comm_buildings,
                        p.suitability_score, p.cannibalization_risk, p.post_entry_market_share,
                        p.captured_demand_post_entry, p.net_feasibility,
@@ -357,7 +358,8 @@ class SpatialService:
             poi_rows = cur.execute(
                 f"""
                 SELECT poi_id, name, basic_category, taxonomy_primary, category_tags,
-                       demand_group, confidence, lat, lon
+                       demand_group, confidence, lat, lon,
+                       source, address, phone, website, social, updated_at
                 FROM poi_entities
                 WHERE h3_id IN ({placeholders}) AND name != ''
                 ORDER BY confidence DESC
@@ -397,6 +399,12 @@ class SpatialService:
                 lon=float(pr[8]),
                 distance_m=round(dist, 1),
                 confidence=round(float(pr[6]), 2),
+                source=str(pr[9] or ""),
+                address=str(pr[10] or ""),
+                phone=str(pr[11] or ""),
+                website=str(pr[12] or ""),
+                social=str(pr[13] or ""),
+                updated_at=str(pr[14] or ""),
             )
             if is_comp:
                 competitors.append(item)
@@ -438,6 +446,10 @@ class SpatialService:
             retail_count=int(row["retail"]),
             office_health_count=int(row["office_health"]),
             est_population=int(row["est_population"]),
+            wp_pop_2025=round(float(row.get("wp_pop_2025") or 0.0), 1),
+            wp_youth_15_34=round(float(row.get("wp_youth_15_34") or 0.0), 1),
+            wp_youth_share=round(float(row.get("wp_youth_share") or 0.0), 4),
+            viirs_ntl_2025=round(float(row.get("viirs_ntl_2025") or 0.0), 2),
             kos_dorm_count=int(row["kos_dorm_count"]),
             dist_campus_km=round(float(row["dist_campus_km"]), 2),
             building_count=int(row["building_count"]),
@@ -513,8 +525,22 @@ class SpatialService:
             for item in candidates
             if float(item[1]["net_feasibility"]) > o_net and float(item[1]["cannibalization_risk"]) < o_risk
         ]
-        safer = [item for item in candidates if float(item[1]["cannibalization_risk"]) < o_risk]
-        pool = better_and_safer if better_and_safer else (safer if safer else candidates)
+        if o_risk < 35.0:
+            meaningfully_better_low = [
+                item
+                for item in candidates
+                if float(item[1]["net_feasibility"]) > o_net + 2.0
+                and float(item[1]["cannibalization_risk"]) < 35.0
+            ]
+            pool = (
+                better_and_safer
+                if any(float(item[1]["net_feasibility"]) > o_net + 2.0 for item in better_and_safer)
+                else (meaningfully_better_low if meaningfully_better_low else candidates)
+            )
+        else:
+            safer = [item for item in candidates if float(item[1]["cannibalization_risk"]) < o_risk]
+            pool = better_and_safer if better_and_safer else (safer if safer else candidates)
+
         best_dist, best = max(
             pool,
             key=lambda item: (float(item[1]["net_feasibility"]), -item[0]),
@@ -527,7 +553,9 @@ class SpatialService:
         b_net = float(best["net_feasibility"])
         b_shap: dict[str, float] = json.loads(str(best["shap_json"]))
 
-        is_already_optimal = b_net <= o_net and b_risk >= o_risk
+        is_already_optimal = (b_net <= o_net and b_risk >= o_risk) or (
+            o_risk < 35.0 and b_net <= o_net + 2.0
+        )
 
         deltas: list[ShapDeltaItem] = []
         for feat in o_shap:

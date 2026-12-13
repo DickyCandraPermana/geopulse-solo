@@ -73,6 +73,12 @@ class NearbyPoi(BaseModel):
     lon: float
     distance_m: float
     confidence: float
+    source: str = ""
+    address: str = ""
+    phone: str = ""
+    website: str = ""
+    social: str = ""
+    updated_at: str = ""
 
 
 class InspectResponse(BaseModel):
@@ -104,6 +110,10 @@ class InspectResponse(BaseModel):
     retail_count: int
     office_health_count: int
     est_population: int
+    wp_pop_2025: float = 0.0
+    wp_youth_15_34: float = 0.0
+    wp_youth_share: float = 0.0
+    viirs_ntl_2025: float = 0.0
     kos_dorm_count: int
     dist_campus_km: float
     building_count: int

@@ -12,7 +12,7 @@ export const BRAND = {
   tagline: "Panduan Lokasi Usaha",
   heroHeadline: "Mau buka usaha di mana di Solo?",
   heroSubtitle:
-    "Cek potensi keramaian, kepadatan saingan, dan temukan titik geser yang lebih lega sebelum kamu teken sewa tempat.",
+    "Cek perkiraan keramaian dan kepadatan saingan di Solo sebelum kamu sepakat menyewa ruko.",
 } as const;
 
 export const CATEGORY_UI: Record<
@@ -78,15 +78,15 @@ export function formatCommercialTierHint(tier: string): {
   tone: "rose" | "amber" | "teal" | "emerald";
 } {
   if (tier === "Zona A") {
-    return { costHint: "Koridor utama (proksi biaya tinggi)", tone: "rose" };
+    return { costHint: "Koridor utama (sewa cenderung tinggi)", tone: "rose" };
   }
   if (tier === "Zona B") {
-    return { costHint: "Komersial sekunder (menengah atas)", tone: "amber" };
+    return { costHint: "Kawasan komersial sekunder (sewa menengah atas)", tone: "amber" };
   }
   if (tier === "Zona C") {
-    return { costHint: "Koridor lokal (menengah)", tone: "teal" };
+    return { costHint: "Koridor lokal (sewa menengah)", tone: "teal" };
   }
-  return { costHint: "Kawasan lingkungan (lebih terjangkau)", tone: "emerald" };
+  return { costHint: "Kawasan permukiman (sewa lebih terjangkau)", tone: "emerald" };
 }
 
 export function formatHumanFeatureValue(feature: string, value: number): string {
@@ -143,16 +143,47 @@ export function buildGoogleMapsSearchUrl(
     minimarket: "minimarket",
   };
   const term = encodeURIComponent(queryMap[category]);
-  return `https://www.google.com/maps/search/${term}/@${lat.toFixed(5)},${lon.toFixed(5)},16z`;
+  return `https://www.google.com/maps/search/${term}/@${lat.toFixed(5)},${lon.toFixed(5)},17z`;
+}
+
+export function buildGoogleMapsPoiUrl(name: string, lat: number, lon: number): string {
+  const clean = name.trim();
+  if (clean) {
+    return `https://www.google.com/maps/search/${encodeURIComponent(`${clean} Surakarta`)}/@${lat.toFixed(6)},${lon.toFixed(6)},18z`;
+  }
+  return `https://www.google.com/maps/search/?api=1&query=${lat.toFixed(6)},${lon.toFixed(6)}`;
+}
+
+export function formatPoiSource(source: string): string {
+  if (source === "overture") return "Overture Maps";
+  if (source === "foursquare_os") return "Foursquare OS";
+  if (source === "osm_overpass") return "OpenStreetMap";
+  if (source === "pemkot_wfs") return "Pemkot Surakarta";
+  return source || "Data Terbuka";
+}
+
+export function buildPropertyLookupUrls(insp: InspectResponse): {
+  rentSearchUrl: string;
+  landSaleSearchUrl: string;
+  bhumiZntUrl: string;
+} {
+  const area = insp.kelurahan_name
+    ? `${insp.kelurahan_name} ${insp.kecamatan_name || "Surakarta"}`.trim()
+    : insp.zone_name;
+  return {
+    rentSearchUrl: `https://www.google.com/search?q=${encodeURIComponent(`disewakan ruko kios ${area} Solo`)}`,
+    landSaleSearchUrl: `https://www.google.com/search?q=${encodeURIComponent(`tanah dijual ${area} Solo`)}`,
+    bhumiZntUrl: "https://bhumi.atrbpn.go.id/peta",
+  };
 }
 
 export function formatHumanDelta(item: ShapDeltaItem): string {
   const arrowMatch = item.explanation.match(/^([^\s]+(?:\s*→\s*[^\s]+))/);
   const transition = arrowMatch ? `${arrowMatch[1]} · ` : "";
   if (item.delta_shap >= 0) {
-    return `${transition}Mendorong potensi ramai di lokasi baru`;
+    return `${transition}Lebih mendukung keramaian di titik baru`;
   }
-  return `${transition}Daya tarik faktor ini sedikit lebih rendah`;
+  return `${transition}Nilainya lebih rendah dibanding titik awal`;
 }
 
 export function buildSingleWhatsappSummary(
