@@ -57,6 +57,10 @@ def test_inspect_has_nonzero_spatial_lags_and_buildings():
     data = insp.json()
     assert data["building_count"] > 0
     assert 0.0 < data["building_coverage"] <= 1.0
+    assert data["commercial_zone_tier"] in {"Zona A", "Zona B", "Zona C", "Zona D"}
+    assert 1.0 <= data["perwali_nsr_jt"] <= 5.0
+    assert 0.0 <= data["rdtr_comm_share"] <= 1.0
+    assert data["bst_stops_500m"] >= 0
 
     # Regression lock: spatial lag features in SHAP must carry real non-zero values
     by_feat = {s["feature"]: s["value"] for s in data["shap_contributions"]}

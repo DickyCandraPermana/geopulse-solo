@@ -13,10 +13,14 @@ with nested inner spatial tuning, exact Out-Of-Fold TreeSHAP, Residual Moran's I
 from __future__ import annotations
 
 import gzip
+import io
 import json
 import math
+import os
+import re
 import shutil
 import sqlite3
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -27,6 +31,7 @@ import numpy as np
 import pandas as pd
 import shap
 import xgboost as xgb
+from pypdf import PdfReader
 from sklearn.cluster import KMeans
 from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
@@ -45,7 +50,18 @@ PROCESSED_DIR = ROOT_DIR / "data" / "processed"
 DB_PATH = PROCESSED_DIR / "geopulse_solo.duckdb"
 
 OVERTURE_RELEASE = "2026-11-18.0"
+FSQ_HF_RELEASE = "2026-11-17"
+FSQ_HF_URL = f"hf://datasets/foursquare/fsq-os-places/release/dt={FSQ_HF_RELEASE}/places/parquet/*.parquet"
+FSQ_FALLBACK_RELEASE = "2025-02-06"
+FSQ_FALLBACK_URL = f"https://s3.us-west-2.amazonaws.com/us-west-2.opendata.source.coop/fused/fsq-os-places/{FSQ_FALLBACK_RELEASE}/places/69.parquet"
+FSQ_MIN_REFRESH_DATE = "2020-01-01"
 KONTUR_URL = "https://geodata-eu-central-1-kontur-public.s3.amazonaws.com/kontur_datasets/kontur_population_ID_20231101.gpkg.gz"
+SURAKARTA_WFS_URL = "https://geoportal.surakarta.go.id/geoserver/ows"
+PERWALI_24_2024_PDF_URL = "https://peraturan.bpk.go.id/Download/368839/2024peraturanwalikota-24.pdf"
+PERWALI_TIER_MAP = {"A": 4, "B": 3, "C": 2, "D": 1}
+PERWALI_TIER_LABEL = {4: "Zona A", 3: "Zona B", 2: "Zona C", 1: "Zona D"}
+# Official Perwali Kota Surakarta No. 24/2024 Nilai Sewa Reklame (NSR) Rp juta/m2/tahun
+PERWALI_NSR_JT = {4: 4.4, 3: 2.8, 2: 2.2, 1: 1.2}
 OVERPASS_MIRRORS = [
     "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
     "https://overpass-api.de/api/interpreter",
@@ -53,6 +69,11 @@ OVERPASS_MIRRORS = [
 ]
 
 H3_RES = 9
+# Micro-UMKM neighborhood Huff gravity catchment for compact cities like Surakarta (46.5 km2):
+# R=1.0 km (~10-12 min walk / 3 min motorbike), d0=0.10 km (H3 Res-9 intra-hex radius), beta=2.5 (convenience retail)
+HUFF_RADIUS_KM = 1.0
+HUFF_SELF_DIST_KM = 0.10
+HUFF_BETA = 2.5
 BUF_BBOX = {"xmin": 110.75, "xmax": 110.89, "ymin": -7.62, "ymax": -7.51}
 
 CATEGORIES = ["coffee_shop", "laundry", "minimarket"]
@@ -67,7 +88,8 @@ SOLO_ZONES = [
     ("Jebres & Mojosongo", -7.5475, 110.8440),
 ]
 
-# 18 orthogonal, strictly exogenous features (ZERO target-derived competition features)
+# 21 orthogonal, strictly exogenous features (ZERO target-derived competition features)
+# Includes 3 official Pemkot Surakarta covariates (RDTR commercial share, Perwali 24/2024 zone NSR, BST stops)
 SUITABILITY_FEATURES = [
     "non_target_pois",
     "edu",
@@ -87,6 +109,9 @@ SUITABILITY_FEATURES = [
     "lag1_non_target_pois",
     "lag1_population",
     "lag2_res_buildings",
+    "rdtr_comm_share",
+    "perwali_nsr_jt",
+    "bst_stops_500m",
 ]
 
 POI_ROADS_FEATURES = [
@@ -212,9 +237,9 @@ def fetch_or_load_osm_fresh() -> pd.DataFrame:
     query = f"""[out:json][timeout:45];
 (
   nwr["amenity"~"cafe|coffee_shop|university|college|school"]({BUF_BBOX['ymin']},{BUF_BBOX['xmin']},{BUF_BBOX['ymax']},{BUF_BBOX['xmax']});
-  nwr["shop"~"laundry|dry_cleaning|convenience|supermarket|coffee"]({BUF_BBOX['ymin']},{BUF_BBOX['xmin']},{BUF_BBOX['ymax']},{BUF_BBOX['xmax']});
+  nwr["shop"~"laundry|dry_cleaning|convenience|supermarket|general|kiosk|coffee"]({BUF_BBOX['ymin']},{BUF_BBOX['xmin']},{BUF_BBOX['ymax']},{BUF_BBOX['xmax']});
   nwr["building"~"dormitory|apartments"]({BUF_BBOX['ymin']},{BUF_BBOX['xmin']},{BUF_BBOX['ymax']},{BUF_BBOX['xmax']});
-  nwr["name"~"laundry|binatu|indomaret|alfamart|alfamidi|kopi|coffee|cafe|kost|kos ",i]({BUF_BBOX['ymin']},{BUF_BBOX['xmin']},{BUF_BBOX['ymax']},{BUF_BBOX['xmax']});
+  nwr["name"~"laundry|londry|loundry|binatu|penatu|indomaret|alfamart|alfamidi|minimarket|swalayan|kelontong|sembako|kopi|coffee|coffe|cafe|caffe|kafe|warkop|kost|kos |kosan|indekos|asrama",i]({BUF_BBOX['ymin']},{BUF_BBOX['xmin']},{BUF_BBOX['ymax']},{BUF_BBOX['xmax']});
 );
 out center tags;
 """
@@ -285,6 +310,360 @@ out center tags;
     df_osm.to_parquet(osm_cache, index=False)
     print(f"[ETL] Cached {len(df_osm):,} OSM fresh POIs.")
     return df_osm
+
+
+def _fetch_surakarta_wfs_layer(layer: str) -> list[dict]:
+    resp = httpx.get(
+        SURAKARTA_WFS_URL,
+        params={
+            "service": "WFS",
+            "version": "1.0.0",
+            "request": "GetFeature",
+            "typeName": layer,
+            "outputFormat": "application/json",
+            "srsName": "EPSG:4326",
+        },
+        timeout=60.0,
+        verify=False,
+    )
+    resp.raise_for_status()
+    return resp.json().get("features", [])
+
+
+def _norm_solo_road_name(raw: str) -> str:
+    s = str(raw).upper()
+    s = re.sub(r"\(.*?\)", " ", s)
+    s = re.sub(r"^(JALAN|JLN\.?|JL\.?)\s*", "", s)
+    s = re.sub(r"\b(JENDRAL|JENDERAL|JEND\.?)\b", "JEND", s)
+    s = re.sub(r"\b(KOLONEL|KOL\.?)\b", "KOL", s)
+    s = re.sub(r"\b(INSINYUR|IR\.?)\b", "IR", s)
+    s = re.sub(r"\b(DOKTER|DR\.?)\b", "DR", s)
+    s = re.sub(r"\b(BRIGJEN|BRIGJEND\.?)\b", "BRIGJEN", s)
+    s = re.sub(r"\b(LETJEN|LETJEND\.?)\b", "LETJEN", s)
+    s = re.sub(r"\b(MAYJEN|MAYJEND\.?)\b", "MAYJEN", s)
+    s = re.sub(r"\b(KAPTEN|KAPT\.?)\b", "KAPTEN", s)
+    s = re.sub(r"\b(HAJI|H\.?)\b", "H", s)
+    s = re.sub(r"\b(KYAI|KH\.?|K\.?H\.?)\b", "KH", s)
+    s = re.sub(r"\b(RADEN|R\.?)\b", "R", s)
+    s = re.sub(r"\b(MOHAMMAD|MOHAMAD|MOH\.?)\b", "MOH", s)
+    s = re.sub(r"\b(AHMAD|ACHMAD|A\.?)\s+YANI\b", "AHMAD YANI", s)
+    s = re.sub(r"\b(SUTOMO|SOETOMO)\b", "SUTOMO", s)
+    s = re.sub(r"\b(SUDIRMAN|SOEDIRMAN)\b", "SUDIRMAN", s)
+    s = re.sub(r"\b(SOEPRAPTO|SUPRAPTO)\b", "SUPRAPTO", s)
+    s = re.sub(r"[^A-Z0-9 ]", " ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def fetch_or_load_pemkot_surakarta() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """Fetch or load official Pemkot Surakarta RDTR zones, BST/PPK infra, official roads, and Perwali 24/2024."""
+    rdtr_cache = RAW_DIR / "surakarta_rdtr_zones.parquet"
+    infra_cache = RAW_DIR / "surakarta_rdtr_infra.parquet"
+    roads_off_cache = RAW_DIR / "surakarta_official_roads.parquet"
+    perwali_cache = RAW_DIR / "surakarta_perwali24_2024.parquet"
+
+    if rdtr_cache.exists():
+        print("[ETL] Loading cached official Geoportal Surakarta RDTR polygons...")
+        df_rdtr = pd.read_parquet(rdtr_cache)
+    else:
+        print("[ETL] Fetching official RDTR polygons from geoportal.surakarta.go.id WFS...")
+        rdtr_rows = []
+        for grp, lyr in [
+            ("commercial", "geonode:46_zona+perdagangan+dan+jasa"),
+            ("office", "geonode:47_zona+perkantoran"),
+            ("residential", "geonode:44_zona+perumahan"),
+        ]:
+            for f in _fetch_surakarta_wfs_layer(lyr):
+                g = f.get("geometry")
+                if not g:
+                    continue
+                p = f.get("properties", {})
+                rdtr_rows.append(
+                    {
+                        "zone_group": grp,
+                        "namobj": str(p.get("namobj") or ""),
+                        "kecamatan": str(p.get("wadmkc") or ""),
+                        "kelurahan": str(p.get("wadmkd") or ""),
+                        "geom_json": json.dumps(g),
+                    }
+                )
+        df_rdtr = pd.DataFrame(rdtr_rows)
+        df_rdtr.to_parquet(rdtr_cache, index=False)
+
+    if infra_cache.exists():
+        print("[ETL] Loading cached official RDTR PPK & Halte BST points...")
+        df_infra = pd.read_parquet(infra_cache)
+    else:
+        print("[ETL] Fetching official PPK, Sub-PPK & Halte BST from geoportal.surakarta.go.id WFS...")
+        infra_rows = []
+        for kind, lyr in [
+            ("ppk", "geonode:01_pusat_pelayanan_kota"),
+            ("sub_ppk", "geonode:02_sub+pusat+pelayanan+kota"),
+            ("halte_bst", "geonode:15_sebaran+halte"),
+        ]:
+            for f in _fetch_surakarta_wfs_layer(lyr):
+                coords = (f.get("geometry") or {}).get("coordinates")
+                if not coords:
+                    continue
+                p = f.get("properties", {})
+                infra_rows.append(
+                    {
+                        "kind": kind,
+                        "namobj": str(p.get("namobj") or ""),
+                        "lon": float(coords[0]),
+                        "lat": float(coords[1]),
+                    }
+                )
+        df_infra = pd.DataFrame(infra_rows)
+        df_infra.to_parquet(infra_cache, index=False)
+
+    if roads_off_cache.exists():
+        print("[ETL] Loading cached official Dinas Bina Marga named roads...")
+        df_roads_off = pd.read_parquet(roads_off_cache)
+    else:
+        print("[ETL] Fetching official named roads from geoportal.surakarta.go.id WFS...")
+        road_rows = []
+        for rcls, lyr in [
+            ("arteri_primer", "geonode:03_jalan_arteri_primer"),
+            ("arteri_sekunder", "geonode:04_jalan+arteri+sekunder"),
+            ("kolektor_primer", "geonode:05_jalan+kolektor+primer"),
+            ("kolektor_sekunder", "geonode:06_jalan+kolektor+sekunder"),
+            ("lokal_primer", "geonode:07_jalan+lokal+primer"),
+            ("lokal_sekunder", "geonode:08_jalan+lokal+sekunder"),
+        ]:
+            for f in _fetch_surakarta_wfs_layer(lyr):
+                g = f.get("geometry")
+                if not g:
+                    continue
+                p = f.get("properties", {})
+                road_rows.append(
+                    {
+                        "road_class": rcls,
+                        "remark": str(p.get("remark") or ""),
+                        "geom_json": json.dumps(g),
+                    }
+                )
+        df_roads_off = pd.DataFrame(road_rows)
+        df_roads_off.to_parquet(roads_off_cache, index=False)
+
+    if perwali_cache.exists():
+        print("[ETL] Loading cached Perwali Surakarta No. 24/2024 street zones...")
+        df_perwali = pd.read_parquet(perwali_cache)
+    else:
+        print("[ETL] Downloading & parsing Perwali Surakarta No. 24/2024 Lampiran I PDF...")
+        resp = httpx.get(PERWALI_24_2024_PDF_URL, timeout=60.0, follow_redirects=True, verify=False)
+        resp.raise_for_status()
+        reader = PdfReader(io.BytesIO(resp.content))
+        kecs = ["PASAR KLIWON", "PASARKLIWON", "BANJARSARI", "SERENGAN", "LAWEYAN", "JEBRES"]
+        row_re = re.compile(rf"^(\d+)\s+(.+?)\s+({'|'.join(kecs)})\s+(.+?)\s+([ABCD])$", re.I)
+        p_rows = []
+        for p_idx in range(33, min(54, len(reader.pages))):
+            for line in (reader.pages[p_idx].extract_text() or "").splitlines():
+                s = re.sub(r"\s+", " ", line).strip()
+                m = row_re.match(s)
+                if m:
+                    no, jalan, kec, kel, zona = m.groups()
+                    kec_clean = (
+                        "PASAR KLIWON" if kec.upper().replace(" ", "") == "PASARKLIWON" else kec.strip().upper()
+                    )
+                    p_rows.append(
+                        {
+                            "no": int(no),
+                            "nama_jalan": jalan.strip().upper(),
+                            "kecamatan": kec_clean,
+                            "kelurahan": kel.strip().upper(),
+                            "zona": zona.strip().upper(),
+                        }
+                    )
+        if len(p_rows) < 700:
+            raise RuntimeError(f"Expected >= 700 Perwali 24/2024 zone rows, parsed {len(p_rows)}.")
+        df_perwali = pd.DataFrame(p_rows)
+        df_perwali.to_parquet(perwali_cache, index=False)
+
+    return df_rdtr, df_infra, df_roads_off, df_perwali
+
+
+def enrich_cells_with_pemkot_surakarta(cells: pd.DataFrame, df_places: pd.DataFrame) -> pd.DataFrame:
+    """Attach official Pemkot Surakarta RDTR land-use shares, BST stops, PPK distance, and Perwali 24/2024 zone tier."""
+    df_rdtr, df_infra, df_roads_off, df_perwali = fetch_or_load_pemkot_surakarta()
+
+    # 1. Exact area-weighted H3 polygon <-> RDTR polygon intersection via DuckDB Spatial (bbox pre-filtered)
+    poly_rows = []
+    for h in cells["h3_id"]:
+        ring = [[lo, la] for la, lo in h3.cell_to_boundary(h)]
+        ring.append(ring[0])
+        lons = [pt[0] for pt in ring]
+        lats = [pt[1] for pt in ring]
+        poly_rows.append(
+            (
+                h,
+                h3.cell_area(h, unit="m^2"),
+                min(lons),
+                max(lons),
+                min(lats),
+                max(lats),
+                json.dumps({"type": "Polygon", "coordinates": [ring]}),
+            )
+        )
+    cells_geom = pd.DataFrame(
+        poly_rows,
+        columns=["h3_id", "cell_area_m2", "xmin", "xmax", "ymin", "ymax", "cell_geom_json"],
+    )
+
+    con = duckdb.connect()
+    con.execute("INSTALL spatial; LOAD spatial; SET geometry_always_xy = true;")
+    con.register("cells_g", cells_geom)
+    con.register("rdtr_g", df_rdtr)
+    rdtr_agg = con.execute(
+        """
+        WITH cg AS (
+            SELECT h3_id, cell_area_m2, xmin, xmax, ymin, ymax, ST_GeomFromGeoJSON(cell_geom_json) AS g
+            FROM cells_g
+        ),
+        rg_raw AS (
+            SELECT zone_group, namobj, kecamatan, kelurahan, ST_MakeValid(ST_GeomFromGeoJSON(geom_json)) AS g
+            FROM rdtr_g
+        ),
+        rg AS (
+            SELECT zone_group, namobj, kecamatan, kelurahan, g,
+                   ST_XMin(g) AS rxmin, ST_XMax(g) AS rxmax, ST_YMin(g) AS rymin, ST_YMax(g) AS rymax
+            FROM rg_raw
+        ),
+        ix AS (
+            SELECT
+                cg.h3_id,
+                cg.cell_area_m2,
+                rg.zone_group,
+                rg.namobj,
+                rg.kecamatan,
+                rg.kelurahan,
+                ST_Area_Spheroid(ST_Intersection(cg.g, rg.g)) AS ix_area
+            FROM cg
+            JOIN rg
+              ON cg.xmax >= rg.rxmin AND cg.xmin <= rg.rxmax
+             AND cg.ymax >= rg.rymin AND cg.ymin <= rg.rymax
+             AND ST_Intersects(cg.g, rg.g)
+        )
+        SELECT
+            h3_id,
+            LEAST(1.0, SUM(CASE WHEN zone_group IN ('commercial', 'office') THEN ix_area ELSE 0 END) / MAX(cell_area_m2)) AS rdtr_comm_share,
+            LEAST(1.0, SUM(CASE WHEN namobj LIKE '%Skala Kota%' THEN ix_area ELSE 0 END) / MAX(cell_area_m2)) AS rdtr_city_comm_share,
+            LEAST(1.0, SUM(CASE WHEN zone_group = 'residential' THEN ix_area ELSE 0 END) / MAX(cell_area_m2)) AS rdtr_res_share,
+            arg_max(kelurahan, ix_area) AS kelurahan_name,
+            arg_max(kecamatan, ix_area) AS kecamatan_name
+        FROM ix
+        GROUP BY h3_id
+        """
+    ).df()
+    con.close()
+
+    cells = cells.merge(rdtr_agg, on="h3_id", how="left")
+    for col in ("rdtr_comm_share", "rdtr_city_comm_share", "rdtr_res_share"):
+        cells[col] = cells[col].fillna(0.0).round(4)
+    cells["kelurahan_name"] = cells["kelurahan_name"].fillna("").astype(str)
+    cells["kecamatan_name"] = cells["kecamatan_name"].fillna("").astype(str)
+
+    # 2. Distance to nearest official RDTR PPK/Sub-PPK + Halte BST count within 500 m
+    cell_rad = np.radians(cells[["lat", "lon"]].to_numpy())
+
+    def _dist_km_to_points(pts_df: pd.DataFrame) -> np.ndarray:
+        p_rad = np.radians(pts_df[["lat", "lon"]].to_numpy())
+        dlat = cell_rad[:, 0:1] - p_rad[:, 0:1].T
+        dlon = cell_rad[:, 1:2] - p_rad[:, 1:2].T
+        a = np.sin(dlat / 2) ** 2 + np.cos(cell_rad[:, 0:1]) * np.cos(p_rad[:, 0:1].T) * np.sin(dlon / 2) ** 2
+        return 6371.0 * 2.0 * np.arcsin(np.sqrt(np.clip(a, 0.0, 1.0)))
+
+    ppk_pts = df_infra[df_infra["kind"].isin(["ppk", "sub_ppk"])]
+    bst_pts = df_infra[df_infra["kind"] == "halte_bst"]
+    cells["dist_ppk_km"] = np.round(np.clip(_dist_km_to_points(ppk_pts).min(axis=1), 0.0, 6.0), 3)
+    cells["bst_stops_500m"] = (_dist_km_to_points(bst_pts) <= 0.5).sum(axis=1).astype(int)
+
+    # 3. Map Perwali 24/2024 Zona A/B/C/D via official named roads + traditional market POIs + transparent RDTR fallback
+    df_p = df_perwali.copy()
+    df_p["norm_name"] = df_p["nama_jalan"].map(_norm_solo_road_name)
+    df_p["tier"] = df_p["zona"].map(PERWALI_TIER_MAP)
+    street_tier = (
+        df_p[~df_p["nama_jalan"].str.startswith("KOMP.")].groupby("norm_name")["tier"].max().to_dict()
+    )
+    df_p["kel_norm"] = df_p["kelurahan"].str.replace(" ", "", regex=False).str.upper()
+    kel_median_tier = df_p.groupby("kel_norm")["tier"].median().to_dict()
+
+    cell_direct_tier: dict[str, int] = {}
+    for _, r in df_roads_off.iterrows():
+        rem = str(r["remark"])
+        if not rem or rem.lower() in ("tidak ada", "none"):
+            continue
+        nn = _norm_solo_road_name(rem)
+        t = street_tier.get(nn)
+        if t is None:
+            for k, v in street_tier.items():
+                if len(k) >= 5 and (k in nn or nn in k):
+                    t = v
+                    break
+        if t is None:
+            continue
+        g = json.loads(r["geom_json"])
+        lines = (
+            [g["coordinates"]]
+            if g.get("type") == "LineString"
+            else (g.get("coordinates", []) if g.get("type") == "MultiLineString" else [])
+        )
+        for line in lines:
+            for idx_pt in range(len(line)):
+                lo, la = float(line[idx_pt][0]), float(line[idx_pt][1])
+                h = h3.latlng_to_cell(la, lo, H3_RES)
+                cell_direct_tier[h] = max(cell_direct_tier.get(h, 0), int(t))
+                if idx_pt + 1 < len(line):
+                    lo2, la2 = float(line[idx_pt + 1][0]), float(line[idx_pt + 1][1])
+                    h_mid = h3.latlng_to_cell((la + la2) / 2.0, (lo + lo2) / 2.0, H3_RES)
+                    cell_direct_tier[h_mid] = max(cell_direct_tier.get(h_mid, 0), int(t))
+
+    pasar_names = {
+        re.sub(r"^KOMP\.?\s*PSR\.?\s*", "", s).strip().lower()
+        for s in df_p[df_p["nama_jalan"].str.startswith("KOMP.PSR")]["nama_jalan"]
+    }
+    pasar_names = {p for p in pasar_names if len(p) >= 4}
+    for _, p in df_places.iterrows():
+        nm = str(p["name"]).lower()
+        if "pasar " in nm:
+            for pn in pasar_names:
+                if pn in nm:
+                    h = str(p["h3_id"])
+                    cell_direct_tier[h] = max(cell_direct_tier.get(h, 0), 4)
+                    break
+
+    tier_labels, tier_sources, nsr_vals = [], [], []
+    for _, r in cells.iterrows():
+        h = str(r["h3_id"])
+        if h in cell_direct_tier:
+            t_num = int(cell_direct_tier[h])
+            src = "perwali_direct"
+        else:
+            k_norm = str(r["kelurahan_name"]).replace(" ", "").upper()
+            k_med = kel_median_tier.get(k_norm, 2.0)
+            if r["rdtr_city_comm_share"] >= 0.25:
+                t_num = 3
+            elif r["rdtr_comm_share"] >= 0.10:
+                t_num = min(3, max(2, int(round(k_med))))
+            elif r["rdtr_comm_share"] >= 0.02:
+                t_num = 2
+            else:
+                t_num = 1
+            src = "rdtr_inferred"
+        tier_labels.append(PERWALI_TIER_LABEL[t_num])
+        tier_sources.append(src)
+        nsr_vals.append(PERWALI_NSR_JT[t_num])
+
+    cells["commercial_zone_tier"] = tier_labels
+    cells["commercial_zone_source"] = tier_sources
+    cells["perwali_nsr_jt"] = nsr_vals
+
+    direct_core = int(((cells["is_core"]) & (cells["commercial_zone_source"] == "perwali_direct")).sum())
+    rdtr_core = int(((cells["is_core"]) & (cells["rdtr_comm_share"] > 0)).sum())
+    print(
+        f"[ETL] Enriched Pemkot Surakarta covariates | Core direct Perwali 24/2024 match={direct_core} "
+        f"| Core RDTR commercial overlap={rdtr_core}"
+    )
+    return cells
 
 
 def fetch_or_load_raw() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, dict]:
@@ -421,34 +800,437 @@ def fetch_or_load_raw() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, dict]
     return df_places, df_roads, df_buildings, boundary_fc
 
 
+_COFFEE_NAME_RE = re.compile(
+    r"\b(kopi|coffee|coffe|cafe|caffe|caffé|kafe|warkop|roastery|espresso|"
+    r"starbucks|janji\s+jiwa|kopi\s+kenangan|kenangan|fore\s+coffee|tomoro\s+coffee|"
+    r"point\s+coffee|kopi\s+kulo|kopi\s+tuku|lain\s+hati)\b",
+    re.I,
+)
+_LAUNDRY_NAME_RE = re.compile(
+    r"\b(laundry|londry|londri|loundry|loundri|binatu|penatu)\b|"
+    r"cuci\s+(?:baju|pakaian|kilat|kiloan|express)|setrika\s+(?:kiloan|uap)",
+    re.I,
+)
+_MINIMARKET_NAME_RE = re.compile(
+    r"\b(indomaret|indomart|alfamart|alfamat|alfamidi|minimarket|mini\s+market|"
+    r"superindo|swalayan|kelontong|toko\s+sembako|familymart|lawson|circle\s+k|"
+    r"hypermart|transmart|lotte\s+mart|assalaam\s+hypermarket)\b",
+    re.I,
+)
+_LUWES_RE = re.compile(r"\bluwes\b", re.I)
+_KOS_NAME_RE = re.compile(
+    r"\b(kost|kos|kosan|indekos|indekost|asrama|boarding\s+house|rusunawa)\b|"
+    r"wisma\s+(?:putri|putra|mahasiswa)|pondok\s+(?:putri|putra|mahasiswa)",
+    re.I,
+)
+
+_FSQ_NOISE_PATTERNS = (
+    "college classroom",
+    "college lab",
+    "college auditorium",
+    "college quad",
+    "college rec center",
+    "private residence",
+    "home (private)",
+    "landmarks and outdoors > structure",
+    "neighborhood",
+    "municipality",
+    "road",
+    "bridge",
+    "intersection",
+    "parking",
+    "moving target",
+    "event",
+    "atm",
+)
+_FSQ_KEEP_PATTERNS = (
+    "laundry",
+    "laundromat",
+    "dry cleaner",
+    "coffee shop",
+    "café",
+    "cafe",
+    "convenience store",
+    "supermarket",
+    "grocery store",
+    "residence hall",
+)
+
+
+def _map_fsq_category(cat_str: str) -> tuple[str, str] | None:
+    c = cat_str.lower()
+    if any(p in c for p in _FSQ_NOISE_PATTERNS) and not any(k in c for k in _FSQ_KEEP_PATTERNS):
+        return None
+    if "automotive" in c or "car wash" in c:
+        return ("automotive_service", "automotive_repair")
+    if "water park" in c or "amusement park" in c:
+        return ("entertainment", "water_park")
+    if "laundromat" in c:
+        return ("laundry_service", "laundromat")
+    if "dry cleaner" in c:
+        return ("laundry_service", "dry_cleaning")
+    if "laundry service" in c:
+        return ("laundry_service", "laundry_service")
+    if "internet cafe" in c:
+        return ("cafe", "internet_cafe")
+    if "coffee shop" in c:
+        return ("coffee_shop", "coffee_shop")
+    if "café" in c or "cafe" in c:
+        return ("cafe", "cafe")
+    if "tea room" in c:
+        return ("coffee_shop", "tea_room")
+    if "convenience store" in c:
+        return ("convenience_store", "convenience_store")
+    if "supermarket" in c:
+        return ("convenience_store", "supermarket")
+    if "grocery store" in c:
+        return ("convenience_store", "grocery_store")
+    if any(k in c for k in ("college residence hall", "student housing", "dormitory", "boarding house")):
+        return ("dormitory", "dormitory")
+    if "university" in c or "college" in c:
+        return ("university", "university")
+    if "school" in c:
+        return ("school", "school")
+    if any(k in c for k in ("dining and drinking", "restaurant", "bakery", "food truck", "snack place", "breakfast spot", "diner")):
+        return ("restaurant", "restaurant")
+    if any(k in c for k in ("retail", "shopping", "department store", "market")):
+        return ("retail", "retail")
+    if any(k in c for k in ("hospital", "clinic", "doctor", "health", "bank", "office", "government")):
+        return ("office_health", "office_health")
+    if any(k in c for k in ("bus station", "train station", "transit")):
+        return ("transit", "transit")
+    return ("", "")
+
+
+def fetch_or_load_fsq_places() -> pd.DataFrame:
+    """Fetch or load active Foursquare Open Source Places (Apache 2.0) in the Surakarta buffer."""
+    fsq_cache = RAW_DIR / "fsq_places_solo.parquet"
+    if fsq_cache.exists():
+        print("[ETL] Loading cached Foursquare OS Places from data/raw/...")
+        return pd.read_parquet(fsq_cache)
+
+    hf_token = (os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN") or "").strip()
+    con = duckdb.connect()
+    con.execute("INSTALL httpfs; LOAD httpfs;")
+    if hf_token:
+        release_tag = FSQ_HF_RELEASE
+        print(f"[ETL] Querying Foursquare OS Places ({release_tag} via Hugging Face, Apache 2.0)...")
+        tok_sql = hf_token.replace("'", "''")
+        con.execute(f"CREATE SECRET hf_sec (TYPE HUGGINGFACE, TOKEN '{tok_sql}');")
+        df_raw = con.execute(
+            f"""
+            SELECT
+                fsq_place_id,
+                coalesce(name, '') AS name,
+                latitude AS lat,
+                longitude AS lon,
+                date_created,
+                date_refreshed,
+                array_to_string(coalesce(fsq_category_labels, []), ' | ') AS fsq_categories,
+                (tel IS NOT NULL OR website IS NOT NULL OR instagram IS NOT NULL) AS has_contact
+            FROM read_parquet('{FSQ_HF_URL}')
+            WHERE country = 'ID'
+              AND longitude BETWEEN {BUF_BBOX['xmin']} AND {BUF_BBOX['xmax']}
+              AND latitude BETWEEN {BUF_BBOX['ymin']} AND {BUF_BBOX['ymax']}
+              AND date_closed IS NULL
+              AND date_refreshed >= '{FSQ_MIN_REFRESH_DATE}'
+              AND (unresolved_flags IS NULL OR len(unresolved_flags) = 0)
+            """
+        ).df()
+    else:
+        release_tag = FSQ_FALLBACK_RELEASE
+        print(f"[ETL] Querying Foursquare OS Places ({release_tag} fallback via Source Coop, Apache 2.0)...")
+        df_raw = con.execute(
+            f"""
+            SELECT
+                fsq_place_id,
+                coalesce(name, '') AS name,
+                latitude AS lat,
+                longitude AS lon,
+                date_created,
+                date_refreshed,
+                array_to_string(coalesce(fsq_category_labels, []), ' | ') AS fsq_categories,
+                (tel IS NOT NULL OR website IS NOT NULL OR instagram IS NOT NULL) AS has_contact
+            FROM read_parquet('{FSQ_FALLBACK_URL}')
+            WHERE longitude BETWEEN {BUF_BBOX['xmin']} AND {BUF_BBOX['xmax']}
+              AND latitude BETWEEN {BUF_BBOX['ymin']} AND {BUF_BBOX['ymax']}
+              AND date_closed IS NULL
+              AND date_refreshed >= '{FSQ_MIN_REFRESH_DATE}'
+            """
+        ).df()
+    con.close()
+
+    rows = []
+    for _, r in df_raw.iterrows():
+        mapped = _map_fsq_category(str(r["fsq_categories"]))
+        if mapped is None:
+            continue
+        bc, tp = mapped
+        rows.append(
+            {
+                "id": f"fsq_{r['fsq_place_id']}",
+                "name": str(r["name"]).strip(),
+                "basic_category": bc,
+                "taxonomy_primary": tp,
+                "confidence": 0.85 if bool(r["has_contact"]) else 0.75,
+                "lon": float(r["lon"]),
+                "lat": float(r["lat"]),
+                "osm_building": "",
+                "date_refreshed": str(r["date_refreshed"]),
+                "fsq_release": release_tag,
+            }
+        )
+
+    df_fsq = pd.DataFrame(rows)
+    if len(df_fsq) < 1000:
+        raise RuntimeError(f"Expected >= 1,000 active FSQ places in Surakarta buffer, got {len(df_fsq)}.")
+    df_fsq.to_parquet(fsq_cache, index=False)
+    print(f"[ETL] Cached {len(df_fsq):,} Foursquare OS Places ({release_tag}, refreshed >= {FSQ_MIN_REFRESH_DATE}).")
+    return df_fsq
+
+
+def fetch_or_load_pemkot_wfs_pois() -> pd.DataFrame:
+    """Fetch or load official Pemkot Surakarta WFS point POIs (stations, terminals, health labs, tourism)."""
+    wfs_poi_cache = RAW_DIR / "surakarta_wfs_pois.parquet"
+    if wfs_poi_cache.exists():
+        print("[ETL] Loading cached official Pemkot Surakarta WFS POIs from data/raw/...")
+        return pd.read_parquet(wfs_poi_cache)
+
+    print("[ETL] Fetching official Pemkot Surakarta WFS POIs (stations, terminals, health labs, tourism)...")
+    layer_specs = [
+        ("train_station", "transit", "geonode:17_stasiun+kereta+api"),
+        ("bus_station", "transit", "geonode:11_terminal+tipe+a"),
+        ("bus_station", "transit", "geonode:12_terminal+tipe+c"),
+        ("medical_lab", "office_health", "geonode:laboratorium_kesehatan"),
+        ("tourist_attraction", "tourism", "geonode:43_zona+pariwisata"),
+    ]
+    rows = []
+    for bc, tax_prim, layer in layer_specs:
+        for idx, feat in enumerate(_fetch_surakarta_wfs_layer(layer)):
+            coords = (feat.get("geometry") or {}).get("coordinates")
+            if not coords or len(coords) < 2:
+                continue
+            props = feat.get("properties") or {}
+            if layer == "geonode:laboratorium_kesehatan":
+                name = str(props.get("nama") or "").strip()
+            else:
+                rem = str(props.get("remark") or "").strip()
+                name = rem if rem and rem.lower() not in ("tidak ada", "none") else str(props.get("namobj") or "").strip()
+            oid = props.get("ogc_fid", idx)
+            rows.append(
+                {
+                    "id": f"pemkot_{tax_prim}_{oid}_{idx}",
+                    "name": name,
+                    "basic_category": bc,
+                    "taxonomy_primary": tax_prim,
+                    "confidence": 0.95,
+                    "lon": float(coords[0]),
+                    "lat": float(coords[1]),
+                    "osm_building": "",
+                }
+            )
+
+    df_wfs_pois = pd.DataFrame(rows)
+    if len(df_wfs_pois) < 40:
+        raise RuntimeError(f"Expected >= 40 Pemkot WFS POIs, got {len(df_wfs_pois)}.")
+    df_wfs_pois.to_parquet(wfs_poi_cache, index=False)
+    print(f"[ETL] Cached {len(df_wfs_pois):,} official Pemkot Surakarta WFS POIs.")
+    return df_wfs_pois
+
+
+def fetch_or_load_osm_exogenous() -> pd.DataFrame:
+    """Fetch or load chunked exogenous OSM POIs (food, office/health, retail/lodging) in Surakarta buffer."""
+    exog_cache = RAW_DIR / "osm_exogenous_solo.parquet"
+    if exog_cache.exists():
+        print("[ETL] Loading cached exogenous OSM POIs from data/raw/...")
+        return pd.read_parquet(exog_cache)
+
+    bbox_str = f"{BUF_BBOX['ymin']},{BUF_BBOX['xmin']},{BUF_BBOX['ymax']},{BUF_BBOX['xmax']}"
+    chunks = {
+        "food": f"""[out:json][timeout:25];
+(
+  nw["amenity"="restaurant"]({bbox_str});
+  nw["amenity"="fast_food"]({bbox_str});
+  nw["amenity"="food_court"]({bbox_str});
+  nw["amenity"="marketplace"]({bbox_str});
+  nw["shop"="bakery"]({bbox_str});
+);
+out center tags;
+""",
+        "office_health": f"""[out:json][timeout:25];
+(
+  nw["amenity"="hospital"]({bbox_str});
+  nw["amenity"="clinic"]({bbox_str});
+  nw["amenity"="pharmacy"]({bbox_str});
+  nw["amenity"="doctors"]({bbox_str});
+  nw["amenity"="bank"]({bbox_str});
+  nw["office"]({bbox_str});
+);
+out center tags;
+""",
+        "retail_lodging": f"""[out:json][timeout:25];
+(
+  nw["shop"="clothes"]({bbox_str});
+  nw["shop"="electronics"]({bbox_str});
+  nw["shop"="mall"]({bbox_str});
+  nw["shop"="department_store"]({bbox_str});
+  nw["shop"="hardware"]({bbox_str});
+  nw["shop"="books"]({bbox_str});
+  nw["tourism"="hotel"]({bbox_str});
+  nw["tourism"="guest_house"]({bbox_str});
+);
+out center tags;
+""",
+    }
+    headers = {"User-Agent": "LokaPas-Solo-Research/0.4", "Accept": "application/json"}
+    seen_el: dict[tuple[str, str], dict] = {}
+    succeeded_chunks = 0
+    for chunk_name, q in chunks.items():
+        fetched = None
+        last_err = None
+        for attempt in range(3):
+            for mirror in OVERPASS_MIRRORS:
+                try:
+                    resp = httpx.post(mirror, data={"data": q}, headers=headers, timeout=30.0)
+                    if resp.status_code == 200:
+                        fetched = resp.json().get("elements", [])
+                        print(f"[ETL] OSM exogenous chunk '{chunk_name}' -> {len(fetched):,} elements via {mirror}.")
+                        break
+                    last_err = f"HTTP {resp.status_code}"
+                except Exception as exc:
+                    last_err = str(exc)
+            if fetched is not None:
+                break
+            time.sleep(3.0)
+        if fetched is None:
+            print(f"[ETL] Warning: OSM exogenous chunk '{chunk_name}' failed across mirrors ({last_err}).")
+        else:
+            succeeded_chunks += 1
+            for el in fetched:
+                seen_el[(str(el.get("type", "n")), str(el.get("id")))] = el
+        time.sleep(2.0)
+
+    if succeeded_chunks == 0 or not seen_el:
+        raise RuntimeError("All exogenous OSM Overpass chunks failed across all mirrors.")
+
+    rows = []
+    for (el_type, el_id), el in seen_el.items():
+        lat = el.get("lat") if "lat" in el else el.get("center", {}).get("lat")
+        lon = el.get("lon") if "lon" in el else el.get("center", {}).get("lon")
+        if lat is None or lon is None:
+            continue
+        tags = el.get("tags", {})
+        name = str(tags.get("name", "")).strip()
+        am = str(tags.get("amenity", "")).lower()
+        sh = str(tags.get("shop", "")).lower()
+        tour = str(tags.get("tourism", "")).lower()
+        bld = str(tags.get("building", "")).lower()
+
+        if am == "marketplace":
+            bc, tp = "retail", "marketplace"
+        elif am in ("restaurant", "fast_food", "food_court") or sh == "bakery":
+            bc, tp = "restaurant", "restaurant"
+        elif am in ("hospital", "clinic", "pharmacy", "doctors", "bank") or bool(tags.get("office")):
+            bc, tp = "office_health", "office_health"
+        elif sh in ("clothes", "electronics", "mall", "department_store", "hardware", "books"):
+            bc, tp = "retail", "retail"
+        elif tour in ("hotel", "guest_house"):
+            bc, tp = "lodging", tour
+        else:
+            bc, tp = "", ""
+
+        rows.append(
+            {
+                "id": f"osm_{el_type}_{el_id}",
+                "name": name,
+                "basic_category": bc,
+                "taxonomy_primary": tp,
+                "confidence": 0.85,
+                "lon": float(lon),
+                "lat": float(lat),
+                "osm_building": bld,
+            }
+        )
+
+    df_exog = pd.DataFrame(rows)
+    df_exog.to_parquet(exog_cache, index=False)
+    print(f"[ETL] Cached {len(df_exog):,} exogenous OSM POIs ({succeeded_chunks}/3 chunks).")
+    return df_exog
+
+
 def classify_poi(row: pd.Series) -> tuple[str, str, int]:
     bc = str(row["basic_category"]).lower()
     tp = str(row["taxonomy_primary"]).lower()
     nm = str(row["name"]).lower()
     osm_bld = str(row.get("osm_building", "")).lower()
 
-    is_coffee = (
+    coffee_excluded = (
+        tp in {"internet_cafe", "atm", "bank_or_credit_union", "tobacco_shop"}
+        or bc in {"bank_or_credit_union", "atm"}
+    )
+    is_coffee = (not coffee_excluded) and (
         bc in {"coffee_shop", "cafe"}
         or tp in {"coffee_shop", "cafe", "tea_room"}
-        or any(k in nm for k in ("kopi", "coffee", "cafe", "starbucks", "fore ", "kenangan", "janji jiwa"))
-    ) and tp != "internet_cafe"
-    is_laundry = (
-        bc == "laundry_service"
-        or tp in {"laundromat", "dry_cleaning", "laundry_service"}
-        or "laundry" in nm
-        or "binatu" in nm
-    )
-    is_minimarket = (
-        tp in {"convenience_store", "grocery_store", "supermarket", "organic_grocery_store"}
-        or bc == "convenience_store"
-        or any(brand in nm for brand in ("indomaret", "alfamart", "alfamidi", "minimarket", "superindo", "luwes"))
+        or bool(_COFFEE_NAME_RE.search(nm))
     )
 
+    laundry_excluded = (
+        bc == "automotive_service"
+        or tp in {"car_wash", "auto_detailing", "automotive_repair"}
+        or any(k in nm for k in ("car wash", "carwash", "cuci mobil", "cuci motor", "auto wash"))
+    )
+    is_laundry = (not laundry_excluded) and (
+        bc == "laundry_service"
+        or tp in {"laundromat", "dry_cleaning", "laundry_service"}
+        or bool(_LAUNDRY_NAME_RE.search(nm))
+    )
+
+    mini_excluded = (
+        bc in {
+            "atm",
+            "bank_or_credit_union",
+            "restaurant",
+            "casual_eatery",
+            "movie_theater",
+            "public_transit_facility_or_service",
+            "hardware_home_and_garden_store",
+            "home_service",
+        }
+        or "atm " in nm
+        or "waterpark" in nm
+        or "cgv " in nm
+    ) and not (tp in {"convenience_store", "grocery_store", "supermarket"} and bc != "atm")
+    is_minimarket = (not mini_excluded) and (
+        tp in {"convenience_store", "grocery_store", "supermarket", "organic_grocery_store", "hypermarket", "discount_supermarket"}
+        or bc in {"convenience_store", "grocery_store", "supermarket"}
+        or bool(_MINIMARKET_NAME_RE.search(nm))
+        or (
+            bool(_LUWES_RE.search(nm))
+            and bc in {"shopping", "shopping_mall", "department_store", "convenience_store", "food_and_beverage_store", ""}
+        )
+    )
+
+    kos_excluded = (
+        bc in {
+            "christian_place_of_worship",
+            "rental_service",
+            "military_site",
+            "restaurant",
+            "coffee_shop",
+            "bar",
+            "food_and_beverage_store",
+            "community_and_government",
+        }
+        or "kostum" in nm
+    )
     is_kos_dorm = int(
-        osm_bld in {"dormitory", "apartments"}
-        or bc == "dormitory"
-        or tp in {"dormitory", "student_housing", "apartment_building"}
-        or any(k in nm for k in ("kost", "kos ", "asrama", "boarding house", "rusunawa"))
+        (not kos_excluded)
+        and (
+            osm_bld in {"dormitory", "apartments"}
+            or bc == "dormitory"
+            or tp in {"dormitory", "student_housing", "apartment_building", "boarding_house", "college_residence_hall"}
+            or bool(_KOS_NAME_RE.search(nm))
+        )
     )
 
     tags = []
@@ -476,76 +1258,129 @@ def classify_poi(row: pd.Series) -> tuple[str, str, int]:
     return ",".join(tags), dgroup, is_kos_dorm
 
 
-def merge_overture_and_osm(df_overture: pd.DataFrame, df_osm: pd.DataFrame) -> pd.DataFrame:
-    ovt = df_overture.copy()
-    ovt["osm_building"] = ""
-    ovt["source"] = "overture"
-    classified_ovt = ovt.apply(classify_poi, axis=1)
-    ovt["category_tags"] = [c[0] for c in classified_ovt]
-    ovt["demand_group"] = [c[1] for c in classified_ovt]
-    ovt["is_kos_dorm"] = [c[2] for c in classified_ovt]
-    ovt["h3_id"] = [h3.latlng_to_cell(la, lo, H3_RES) for la, lo in zip(ovt["lat"], ovt["lon"])]
+def _tag_poi_frame(df: pd.DataFrame, source_name: str) -> pd.DataFrame:
+    tagged = df.copy()
+    if "osm_building" not in tagged.columns:
+        tagged["osm_building"] = ""
+    tagged["source"] = source_name
+    classified = tagged.apply(classify_poi, axis=1)
+    tagged["category_tags"] = [c[0] for c in classified]
+    tagged["demand_group"] = [c[1] for c in classified]
+    tagged["is_kos_dorm"] = [c[2] for c in classified]
+    tagged["h3_id"] = [h3.latlng_to_cell(la, lo, H3_RES) for la, lo in zip(tagged["lat"], tagged["lon"])]
+    return tagged
 
-    osm = df_osm.copy()
-    osm["source"] = "osm_overpass"
-    classified_osm = osm.apply(classify_poi, axis=1)
-    osm["category_tags"] = [c[0] for c in classified_osm]
-    osm["demand_group"] = [c[1] for c in classified_osm]
-    osm["is_kos_dorm"] = [c[2] for c in classified_osm]
-    osm["h3_id"] = [h3.latlng_to_cell(la, lo, H3_RES) for la, lo in zip(osm["lat"], osm["lon"])]
 
-    # Keep relevant fresh OSM records (target categories, kos/dorm, or edu)
+def merge_poi_sources(
+    df_overture: pd.DataFrame,
+    df_osm: pd.DataFrame,
+    df_fsq: pd.DataFrame,
+    df_pemkot_pois: pd.DataFrame | None = None,
+) -> pd.DataFrame:
+    ovt = _tag_poi_frame(df_overture, "overture")
+    osm = _tag_poi_frame(df_osm, "osm_overpass")
+    fsq = _tag_poi_frame(df_fsq, "foursquare_os")
+
+    # Keep relevant OSM records (target categories, kos/dorm, or exogenous demand groups)
     osm_rel = osm[
-        (osm["category_tags"] != "") | (osm["is_kos_dorm"] == 1) | (osm["demand_group"] == "edu")
+        (osm["category_tags"] != "")
+        | (osm["is_kos_dorm"] == 1)
+        | (osm["demand_group"].isin(["edu", "food_drink", "retail", "office_health", "transit"]))
     ].copy()
 
-    # Spatial index of Overture POIs by H3-9 cell for deduplication
-    ovt_by_cell: dict[str, list[tuple[float, float, set[str], int, str, set[str]]]] = {}
+    # Keep relevant FSQ records (target categories, kos/dorm, or exogenous demand groups)
+    fsq_rel = fsq[
+        (fsq["category_tags"] != "")
+        | (fsq["is_kos_dorm"] == 1)
+        | (fsq["demand_group"].isin(["edu", "food_drink", "retail", "office_health", "transit"]))
+    ].copy()
+
+    # Spatial index of seen POIs by H3-9 cell for deduplication
+    seen_by_cell: dict[str, list[tuple[float, float, set[str], int, str, set[str]]]] = {}
     for _, r in ovt.iterrows():
         tags_set = {t for t in str(r["category_tags"]).split(",") if t}
         tokens = {w for w in str(r["name"]).lower().split() if len(w) >= 3}
-        ovt_by_cell.setdefault(str(r["h3_id"]), []).append(
+        seen_by_cell.setdefault(str(r["h3_id"]), []).append(
             (float(r["lat"]), float(r["lon"]), tags_set, int(r["is_kos_dorm"]), str(r["demand_group"]), tokens)
         )
 
-    kept_rows = []
-    added_counts = {"coffee_shop": 0, "laundry": 0, "minimarket": 0, "kos_dorm": 0, "edu": 0}
-    for idx, r in osm_rel.iterrows():
-        lat, lon = float(r["lat"]), float(r["lon"])
-        h_id = str(r["h3_id"])
-        r_tags = {t for t in str(r["category_tags"]).split(",") if t}
-        r_tokens = {w for w in str(r["name"]).lower().split() if len(w) >= 3}
-        r_kos = int(r["is_kos_dorm"])
-        r_dgrp = str(r["demand_group"])
+    def _dedup_append(
+        candidates: pd.DataFrame,
+        token_dist_m: float,
+        allow_cross_cat_name_match: bool,
+    ) -> tuple[pd.DataFrame, dict[str, int]]:
+        if candidates.empty:
+            return candidates, {"coffee_shop": 0, "laundry": 0, "minimarket": 0, "kos_dorm": 0, "edu": 0, "exogenous_other": 0}
+        kept_rows = []
+        added_counts = {
+            "coffee_shop": 0,
+            "laundry": 0,
+            "minimarket": 0,
+            "kos_dorm": 0,
+            "edu": 0,
+            "exogenous_other": 0,
+        }
+        for idx, r in candidates.iterrows():
+            lat, lon = float(r["lat"]), float(r["lon"])
+            h_id = str(r["h3_id"])
+            r_tags = {t for t in str(r["category_tags"]).split(",") if t}
+            r_tokens = {w for w in str(r["name"]).lower().split() if len(w) >= 3}
+            r_long_tokens = {w for w in r_tokens if len(w) >= 4}
+            r_kos = int(r["is_kos_dorm"])
+            r_dgrp = str(r["demand_group"])
 
-        is_dup = False
-        for nb in h3.grid_disk(h_id, 1):
-            for o_lat, o_lon, o_tags, o_kos, o_dgrp, o_tokens in ovt_by_cell.get(nb, []):
-                role_overlap = bool(r_tags & o_tags) or (r_kos == 1 and o_kos == 1) or (r_dgrp == "edu" and o_dgrp == "edu")
-                if not role_overlap:
-                    continue
-                d_m = _haversine_m(lat, lon, o_lat, o_lon)
-                if d_m <= 35.0 or (d_m <= 60.0 and bool(r_tokens & o_tokens)):
-                    is_dup = True
+            is_dup = False
+            for nb in h3.grid_disk(h_id, 1):
+                for o_lat, o_lon, o_tags, o_kos, o_dgrp, o_tokens in seen_by_cell.get(nb, []):
+                    role_overlap = (
+                        bool(r_tags & o_tags)
+                        or (r_kos == 1 and o_kos == 1)
+                        or (r_dgrp == o_dgrp and r_dgrp != "other")
+                    )
+                    d_m = _haversine_m(lat, lon, o_lat, o_lon)
+                    if role_overlap:
+                        if d_m <= 35.0 or (d_m <= token_dist_m and bool(r_tokens & o_tokens)):
+                            is_dup = True
+                            break
+                    elif allow_cross_cat_name_match and d_m <= 25.0:
+                        o_long_tokens = {w for w in o_tokens if len(w) >= 4}
+                        if bool(r_long_tokens & o_long_tokens):
+                            is_dup = True
+                            break
+                if is_dup:
                     break
-            if is_dup:
-                break
 
-        if not is_dup:
-            kept_rows.append(idx)
-            for t in r_tags:
-                if t in added_counts:
-                    added_counts[t] += 1
-            if r_kos == 1:
-                added_counts["kos_dorm"] += 1
-            if r_dgrp == "edu":
-                added_counts["edu"] += 1
-            # Also register into ovt_by_cell to deduplicate OSM nodes vs ways
-            ovt_by_cell.setdefault(h_id, []).append((lat, lon, r_tags, r_kos, r_dgrp, r_tokens))
+            if not is_dup:
+                kept_rows.append(idx)
+                for t in r_tags:
+                    if t in added_counts:
+                        added_counts[t] += 1
+                if r_kos == 1:
+                    added_counts["kos_dorm"] += 1
+                if r_dgrp == "edu":
+                    added_counts["edu"] += 1
+                elif not r_tags and r_kos == 0:
+                    added_counts["exogenous_other"] += 1
+                seen_by_cell.setdefault(h_id, []).append((lat, lon, r_tags, r_kos, r_dgrp, r_tokens))
+        return candidates.loc[kept_rows], added_counts
 
-    osm_dedup = osm_rel.loc[kept_rows]
-    merged = pd.concat([ovt, osm_dedup], ignore_index=True)
-    print(f"[ETL] Merged Overture ({len(ovt):,}) + deduplicated OSM ({len(osm_dedup):,}) -> {added_counts}")
+    parts = [ovt]
+    pemkot_added: dict[str, int] = {}
+    if df_pemkot_pois is not None and not df_pemkot_pois.empty:
+        pemkot_tagged = _tag_poi_frame(df_pemkot_pois, "pemkot_wfs")
+        pemkot_dedup, pemkot_added = _dedup_append(pemkot_tagged, token_dist_m=45.0, allow_cross_cat_name_match=True)
+        parts.append(pemkot_dedup)
+    else:
+        pemkot_dedup = pd.DataFrame()
+
+    osm_dedup, osm_added = _dedup_append(osm_rel, token_dist_m=60.0, allow_cross_cat_name_match=True)
+    fsq_dedup, fsq_added = _dedup_append(fsq_rel, token_dist_m=65.0, allow_cross_cat_name_match=True)
+    parts.extend([osm_dedup, fsq_dedup])
+
+    merged = pd.concat(parts, ignore_index=True)
+    print(f"[ETL] Merged Overture ({len(ovt):,}) + Pemkot WFS ({len(pemkot_dedup):,}) -> {pemkot_added}")
+    print(f"[ETL] + deduplicated OSM ({len(osm_dedup):,}) -> {osm_added}")
+    print(f"[ETL] + deduplicated Foursquare OS ({len(fsq_dedup):,}) -> {fsq_added} | Total={len(merged):,}")
     return merged
 
 
@@ -555,8 +1390,12 @@ def build_base_cells(
     df_buildings: pd.DataFrame,
     boundary_fc: dict,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    df_osm = fetch_or_load_osm_fresh()
-    df_places = merge_overture_and_osm(df_places_ovt, df_osm)
+    df_osm_fresh = fetch_or_load_osm_fresh()
+    df_osm_exog = fetch_or_load_osm_exogenous()
+    df_osm = pd.concat([df_osm_fresh, df_osm_exog], ignore_index=True).drop_duplicates(subset=["id"], keep="first")
+    df_fsq = fetch_or_load_fsq_places()
+    df_pemkot_pois = fetch_or_load_pemkot_wfs_pois()
+    df_places = merge_poi_sources(df_places_ovt, df_osm, df_fsq, df_pemkot_pois=df_pemkot_pois)
 
     df_roads = df_roads.copy()
     df_buildings = df_buildings.copy()
@@ -693,6 +1532,8 @@ def build_base_cells(
     core_pop = int(cells.loc[cells["is_core"], "est_population"].sum())
     if not (300_000 <= core_pop <= 750_000):
         raise RuntimeError(f"Kota Surakarta core population sanity check failed: {core_pop:,} (expected 300k..750k).")
+
+    cells = enrich_cells_with_pemkot_surakarta(cells, df_places)
 
     print(
         f"[ETL] Buffer cells={len(cells):,} | Official Kota Surakarta core cells={int(cells['is_core'].sum()):,} "
@@ -897,8 +1738,12 @@ def compute_category_predictions(
     df["lag2_res_buildings"] = lag2_res
     df["lag2_population"] = lag2_pop
 
-    # Diagnostic LTO competition metrics + True Huff Post-Entry (+1 store) simulation
-    huff_w = np.where(dist_km <= 2.0, 1.0 / ((dist_km + 0.20) ** 2), 0.0)
+    # Diagnostic LTO competition metrics + True Huff Post-Entry (+1 store) micro-UMKM simulation
+    huff_w = np.where(
+        dist_km <= HUFF_RADIUS_KM,
+        1.0 / ((dist_km + HUFF_SELF_DIST_KM) ** HUFF_BETA),
+        0.0,
+    )
     target_vec = df["target_count"].to_numpy(dtype=float)
     existing_supply_u = huff_w @ target_vec
 
@@ -1123,6 +1968,15 @@ def main() -> None:
         [
             "h3_id",
             "zone_name",
+            "kelurahan_name",
+            "kecamatan_name",
+            "commercial_zone_tier",
+            "commercial_zone_source",
+            "perwali_nsr_jt",
+            "rdtr_comm_share",
+            "rdtr_res_share",
+            "dist_ppk_km",
+            "bst_stops_500m",
             "lat",
             "lon",
             "est_population",
@@ -1143,7 +1997,19 @@ def main() -> None:
     h3_cells_tbl["resolution"] = H3_RES
 
     poi_tbl = df_places_tagged[df_places_tagged["h3_id"].isin(core_h3_set)][
-        ["id", "h3_id", "name", "basic_category", "taxonomy_primary", "category_tags", "demand_group", "confidence", "lat", "lon"]
+        [
+            "id",
+            "h3_id",
+            "name",
+            "basic_category",
+            "taxonomy_primary",
+            "category_tags",
+            "demand_group",
+            "confidence",
+            "lat",
+            "lon",
+            "source",
+        ]
     ].rename(columns={"id": "poi_id"})
 
     pred_cols = [

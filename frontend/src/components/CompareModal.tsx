@@ -202,6 +202,22 @@ export function CompareModal({
                   </tr>
                   <tr>
                     <td className="px-4 py-2.5 font-semibold text-slate-600 dark:text-slate-300">
+                      Kelas Kawasan (Perwali 24/2024)
+                    </td>
+                    {items.map((item) => (
+                      <td
+                        key={item.h3_id + item.category}
+                        className="px-4 py-2.5 text-slate-700 dark:text-slate-300"
+                      >
+                        <span className="font-semibold text-slate-900 dark:text-white">
+                          {item.commercial_zone_tier}
+                        </span>{" "}
+                        · RDTR Komersial {Math.round(item.rdtr_comm_share * 100)}%
+                      </td>
+                    ))}
+                  </tr>
+                  <tr>
+                    <td className="px-4 py-2.5 font-semibold text-slate-600 dark:text-slate-300">
                       Rumah &amp; Kos Sekitar
                     </td>
                     {items.map((item) => (

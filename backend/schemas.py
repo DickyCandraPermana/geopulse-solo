@@ -33,6 +33,10 @@ class HealthResponse(BaseModel):
 class HexCellSummary(BaseModel):
     h3_id: str
     zone_name: str
+    kelurahan_name: str = ""
+    commercial_zone_tier: str = "Zona C"
+    perwali_nsr_jt: float = 2.2
+    rdtr_comm_share: float = 0.0
     lat: float
     lon: float
     est_population: int
@@ -75,6 +79,15 @@ class InspectResponse(BaseModel):
     h3_id: str
     category: CategoryType
     zone_name: str
+    kelurahan_name: str = ""
+    kecamatan_name: str = ""
+    commercial_zone_tier: str = "Zona C"
+    commercial_zone_source: str = "rdtr_inferred"
+    perwali_nsr_jt: float = 2.2
+    rdtr_comm_share: float = 0.0
+    rdtr_res_share: float = 0.0
+    dist_ppk_km: float = 0.0
+    bst_stops_500m: int = 0
     lat: float
     lon: float
     suitability_score: float

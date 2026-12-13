@@ -68,11 +68,43 @@ export const HUMAN_FEATURE_LABELS: Record<string, string> = {
   lag1_non_target_pois: "Keramaian Area Tetangga",
   lag1_population: "Penduduk Area Tetangga",
   lag2_res_buildings: "Kawasan Hunian & Kos Sekitar",
+  rdtr_comm_share: "Zona Perdagangan & Jasa (RDTR)",
+  perwali_nsr_jt: "Kelas Koridor Jalan (Perwali 24/2024)",
+  bst_stops_500m: "Akses Halte BST (500 m)",
 };
 
+export function formatCommercialTierHint(tier: string): {
+  costHint: string;
+  tone: "rose" | "amber" | "teal" | "emerald";
+} {
+  if (tier === "Zona A") {
+    return { costHint: "Koridor utama (proksi biaya tinggi)", tone: "rose" };
+  }
+  if (tier === "Zona B") {
+    return { costHint: "Komersial sekunder (menengah atas)", tone: "amber" };
+  }
+  if (tier === "Zona C") {
+    return { costHint: "Koridor lokal (menengah)", tone: "teal" };
+  }
+  return { costHint: "Kawasan lingkungan (lebih terjangkau)", tone: "emerald" };
+}
+
 export function formatHumanFeatureValue(feature: string, value: number): string {
-  if (feature === "building_coverage" || feature === "restricted_road_ratio") {
+  if (
+    feature === "building_coverage" ||
+    feature === "restricted_road_ratio" ||
+    feature === "rdtr_comm_share"
+  ) {
     return `${Math.round(value * 100)}%`;
+  }
+  if (feature === "perwali_nsr_jt") {
+    if (value >= 4.0) return "Zona A (Rp 4,4 jt)";
+    if (value >= 2.6) return "Zona B (Rp 2,8 jt)";
+    if (value >= 1.8) return "Zona C (Rp 2,2 jt)";
+    return "Zona D (Rp 1,2 jt)";
+  }
+  if (feature === "bst_stops_500m") {
+    return `${Math.round(value)} halte`;
   }
   if (feature === "est_population" || feature === "lag1_population") {
     return `${Math.round(value).toLocaleString("id-ID")} jiwa`;
@@ -139,6 +171,7 @@ export function buildSingleWhatsappSummary(
     `- Potensi Ramai: *${insp.suitability_score.toFixed(0)}%*`,
     `- Tingkat Saingan: *${insp.cannibalization_risk.toFixed(0)}%* (${insp.comp_count_1km_lto} saingan dlm 1 km)`,
     `- Estimasi Porsi Pasar (+1 Gerai): *${insp.post_entry_market_share.toFixed(0)}%*`,
+    `- Kelas Kawasan (Perwali 24/2024): *${insp.commercial_zone_tier}* (RDTR Komersial ${Math.round(insp.rdtr_comm_share * 100)}%, ${insp.bst_stops_500m} halte BST)`,
     `- Lingkungan: ${insp.res_buildings} rumah/kos, ${insp.edu_count} sekolah/kampus`,
     `Google Maps: https://maps.google.com/?q=${insp.lat.toFixed(5)},${insp.lon.toFixed(5)}`,
   ];
@@ -161,7 +194,7 @@ export function buildCompareWhatsappSummary(items: InspectResponse[]): string {
   items.forEach((item, idx) => {
     const catLabel = CATEGORY_UI[item.category].label;
     lines.push(
-      `${idx + 1}. *${item.zone_name}* (${catLabel})`,
+      `${idx + 1}. *${item.zone_name}* (${catLabel}, ${item.commercial_zone_tier})`,
       `   Skor: *${item.net_feasibility.toFixed(0)}/100* | Ramai: ${item.suitability_score.toFixed(0)}% | Saingan: ${item.cannibalization_risk.toFixed(0)}% | Porsi +1: ${item.post_entry_market_share.toFixed(0)}%`,
       `   Maps: https://maps.google.com/?q=${item.lat.toFixed(5)},${item.lon.toFixed(5)}`
     );

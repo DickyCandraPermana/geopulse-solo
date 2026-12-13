@@ -51,6 +51,9 @@ SUITABILITY_FEATURES: list[str] = [
     "lag1_non_target_pois",
     "lag1_population",
     "lag2_res_buildings",
+    "rdtr_comm_share",
+    "perwali_nsr_jt",
+    "bst_stops_500m",
 ]
 
 FEATURE_LABELS: dict[str, str] = {
@@ -72,6 +75,9 @@ FEATURE_LABELS: dict[str, str] = {
     "lag1_non_target_pois": "Spillover POI Tetangga (Ring-1)",
     "lag1_population": "Kepadatan Penduduk Tetangga (Ring-1)",
     "lag2_res_buildings": "Kepadatan Hunian Kawasan (Ring-2)",
+    "rdtr_comm_share": "Porsi Zona Perdagangan & Jasa (RDTR)",
+    "perwali_nsr_jt": "Kelas Kawasan Jalan (Perwali 24/2024)",
+    "bst_stops_500m": "Halte BST dalam Radius 500 m",
 }
 
 
@@ -95,8 +101,10 @@ def haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
 
 
 def _format_feature_val(feat: str, val: float) -> str:
-    if feat in ("building_coverage", "restricted_road_ratio"):
+    if feat in ("building_coverage", "restricted_road_ratio", "rdtr_comm_share"):
         return f"{val * 100:.1f}%"
+    if feat == "perwali_nsr_jt":
+        return f"Rp {val:.1f} jt"
     if feat in ("demand_pull_2km", "lag1_building_area"):
         return f"{val:,.0f}"
     if val == int(val):
@@ -276,7 +284,9 @@ class SpatialService:
         with self._cursor() as cur:
             rows = cur.execute(
                 f"""
-                SELECT c.h3_id, c.zone_name, c.lat, c.lon, c.est_population,
+                SELECT c.h3_id, c.zone_name, c.kelurahan_name, c.commercial_zone_tier,
+                       c.perwali_nsr_jt, c.rdtr_comm_share,
+                       c.lat, c.lon, c.est_population,
                        p.target_count, c.total_pois, c.road_segments,
                        p.suitability_score, p.cannibalization_risk,
                        p.post_entry_market_share, p.net_feasibility
@@ -292,17 +302,21 @@ class SpatialService:
             HexCellSummary(
                 h3_id=r[0],
                 zone_name=r[1],
-                lat=float(r[2]),
-                lon=float(r[3]),
-                est_population=int(r[4]),
-                target_count=int(r[5]),
-                total_pois=int(r[6]),
-                road_segments=int(r[7]),
-                suitability_score=float(r[8]),
-                cannibalization_risk=float(r[9]),
-                post_entry_market_share=float(r[10]),
-                net_feasibility=float(r[11]),
-                decision_status=decision_status(float(r[8]), float(r[9])),
+                kelurahan_name=str(r[2] or ""),
+                commercial_zone_tier=str(r[3] or "Zona C"),
+                perwali_nsr_jt=float(r[4] or 2.2),
+                rdtr_comm_share=float(r[5] or 0.0),
+                lat=float(r[6]),
+                lon=float(r[7]),
+                est_population=int(r[8]),
+                target_count=int(r[9]),
+                total_pois=int(r[10]),
+                road_segments=int(r[11]),
+                suitability_score=float(r[12]),
+                cannibalization_risk=float(r[13]),
+                post_entry_market_share=float(r[14]),
+                net_feasibility=float(r[15]),
+                decision_status=decision_status(float(r[12]), float(r[13])),
             )
             for r in rows
         ]
@@ -314,7 +328,11 @@ class SpatialService:
         with self._cursor() as cur:
             rel = cur.execute(
                 f"""
-                SELECT c.h3_id, p.category, c.zone_name, c.lat, c.lon,
+                SELECT c.h3_id, p.category, c.zone_name,
+                       c.kelurahan_name, c.kecamatan_name,
+                       c.commercial_zone_tier, c.commercial_zone_source,
+                       c.rdtr_res_share, c.dist_ppk_km,
+                       c.lat, c.lon,
                        c.building_count, c.comm_buildings,
                        p.suitability_score, p.cannibalization_risk, p.post_entry_market_share,
                        p.captured_demand_post_entry, p.net_feasibility,
@@ -395,6 +413,15 @@ class SpatialService:
             h3_id=str(row["h3_id"]),
             category=row["category"],
             zone_name=str(row["zone_name"]),
+            kelurahan_name=str(row.get("kelurahan_name") or ""),
+            kecamatan_name=str(row.get("kecamatan_name") or ""),
+            commercial_zone_tier=str(row.get("commercial_zone_tier") or "Zona C"),
+            commercial_zone_source=str(row.get("commercial_zone_source") or "rdtr_inferred"),
+            perwali_nsr_jt=round(float(row.get("perwali_nsr_jt") or 2.2), 2),
+            rdtr_comm_share=round(float(row.get("rdtr_comm_share") or 0.0), 4),
+            rdtr_res_share=round(float(row.get("rdtr_res_share") or 0.0), 4),
+            dist_ppk_km=round(float(row.get("dist_ppk_km") or 0.0), 2),
+            bst_stops_500m=int(row.get("bst_stops_500m") or 0),
             lat=clat,
             lon=clon,
             suitability_score=suit,

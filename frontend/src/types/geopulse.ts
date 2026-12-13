@@ -19,6 +19,10 @@ export interface CategoryMetrics {
 export interface HexCellSummary {
   h3_id: string;
   zone_name: string;
+  kelurahan_name: string;
+  commercial_zone_tier: string;
+  perwali_nsr_jt: number;
+  rdtr_comm_share: number;
   lat: number;
   lon: number;
   est_population: number;
@@ -61,6 +65,15 @@ export interface InspectResponse {
   h3_id: string;
   category: CategoryType;
   zone_name: string;
+  kelurahan_name: string;
+  kecamatan_name: string;
+  commercial_zone_tier: string;
+  commercial_zone_source: string;
+  perwali_nsr_jt: number;
+  rdtr_comm_share: number;
+  rdtr_res_share: number;
+  dist_ppk_km: number;
+  bst_stops_500m: number;
   lat: number;
   lon: number;
   suitability_score: number;

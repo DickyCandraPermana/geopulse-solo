@@ -20,6 +20,7 @@ import {
   BRAND,
   buildGoogleMapsSearchUrl,
   buildSingleWhatsappSummary,
+  formatCommercialTierHint,
   formatDecisionStatus,
 } from "../config/brand";
 import type { CounterfactualResponse, InspectResponse } from "../types/geopulse";
@@ -158,7 +159,12 @@ export function InspectorDrawer({
                 </span>
               </div>
               <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                Area sekitar {inspection.lat.toFixed(4)}, {inspection.lon.toFixed(4)} · {BRAND.city}
+                {inspection.kelurahan_name
+                  ? `${inspection.kelurahan_name}${
+                      inspection.kecamatan_name ? `, ${inspection.kecamatan_name}` : ""
+                    } · `
+                  : ""}
+                {inspection.lat.toFixed(4)}, {inspection.lon.toFixed(4)} · {BRAND.city}
               </p>
             </div>
             <button
@@ -325,10 +331,40 @@ export function InspectorDrawer({
             <div className="rounded-xl border border-slate-200 bg-white p-2.5 shadow-2xs dark:border-slate-800 dark:bg-slate-900/60">
               <div className="text-slate-500 dark:text-slate-400">Pusat Keramaian &amp; Akses</div>
               <div className="mt-0.5 font-semibold text-slate-900 dark:text-white tabular-nums">
-                {inspection.edu_count} sekolah · {inspection.major_roads} jln utama
+                {inspection.edu_count} sekolah · {inspection.bst_stops_500m} halte BST
               </div>
             </div>
           </div>
+
+          {/* Official Pemkot Surakarta Zoning & Commercial Class Proxy */}
+          {(() => {
+            const tierInfo = formatCommercialTierHint(inspection.commercial_zone_tier);
+            return (
+              <div className="rounded-xl border border-slate-200 bg-white p-3 shadow-2xs space-y-2 dark:border-slate-800 dark:bg-slate-900/60">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                    Kelas Kawasan &amp; Tata Ruang Resmi
+                  </span>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-bold ring-1 ${BADGE_CLASSES[tierInfo.tone]}`}
+                  >
+                    {inspection.commercial_zone_tier}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] text-slate-600 dark:text-slate-400 tabular-nums">
+                  <span>{tierInfo.costHint}</span>
+                  <span className="font-semibold text-slate-800 dark:text-slate-200">
+                    RDTR Komersial {Math.round(inspection.rdtr_comm_share * 100)}%
+                  </span>
+                </div>
+                <p className="text-[10px] leading-relaxed text-slate-500 dark:text-slate-400">
+                  Proksi kelas biaya lokasi berdasarkan Perwali Surakarta No. 24/2024 (NSR Rp{" "}
+                  {inspection.perwali_nsr_jt.toFixed(1).replace(".", ",")} jt/m²/thn) dan pola
+                  ruang RDTR Geoportal Surakarta (bukan pengganti NJOP PBB per bidang).
+                </p>
+              </div>
+            );
+          })()}
 
           {/* Human-Friendly Factor Breakdown */}
           <ShapWaterfallChart

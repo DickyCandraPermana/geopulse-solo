@@ -44,7 +44,7 @@ const FAQ_ITEMS: { q: string; a: string }[] = [
   },
   {
     q: "Dari mana data bangunan, jalan, dan tempat usaha Solo berasal?",
-    a: "Seluruh peta menggunakan data terbuka Overture Maps (rilis November 2026) yang mencakup 349.006 tapak bangunan, 14.193 tempat usaha dan fasilitas umum, serta batas resmi wilayah Kota Surakarta seluas 46,5 km².",
+    a: "Seluruh peta menggunakan gabungan data terbuka Overture Maps (rilis November 2026), Foursquare Open Source Places (rilis November 2026, Apache 2.0), OpenStreetMap Overpass, dan Geoportal WFS Pemkot Surakarta yang mencakup 349.006 tapak bangunan, 15.875 tempat usaha dan fasilitas umum di area inti, serta batas resmi wilayah Kota Surakarta seluas 46,5 km².",
   },
   {
     q: "Apakah skor tinggi berarti usaha saya pasti langsung ramai?",

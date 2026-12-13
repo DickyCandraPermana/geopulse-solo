@@ -8,7 +8,9 @@ from pathlib import Path
 
 import duckdb
 
-from pipelines.build_duckdb_store import SUITABILITY_FEATURES
+import pandas as pd
+
+from pipelines.build_duckdb_store import SUITABILITY_FEATURES, classify_poi
 
 DB_PATH = Path(__file__).resolve().parent.parent / "data" / "processed" / "geopulse_solo.duckdb"
 
@@ -78,6 +80,15 @@ def test_true_huff_post_entry_invariants():
         f"Sparse laundry mean risk ({mean_laundry:.2f}) should be lower than saturated coffee ({mean_coffee:.2f})"
     )
 
+    # Regression lock: calibrated micro-catchment must produce non-empty Low/Moderate/High risk strata per category
+    for cat, vals in by_cat.items():
+        n_low = sum(1 for v in vals if v < 35.0)
+        n_mod = sum(1 for v in vals if 35.0 <= v < 65.0)
+        n_high = sum(1 for v in vals if v >= 65.0)
+        assert n_low > 0 and n_mod > 0 and n_high > 0, (
+            f"Category {cat} collapsed color strata: low={n_low}, mod={n_mod}, high={n_high}"
+        )
+
 
 def test_benchmarks_table_complete():
     with duckdb.connect(str(DB_PATH), read_only=True) as con:
@@ -98,3 +109,60 @@ def test_kontur_population_populated():
     n_cells, total_pop, pos_pop = int(stats[0]), int(stats[1]), int(stats[2])
     assert 300_000 <= total_pop <= 750_000, f"Unexpected core population sum: {total_pop}"
     assert pos_pop / n_cells > 0.95
+
+
+def test_pemkot_surakarta_rdtr_and_perwali_populated():
+    with duckdb.connect(str(DB_PATH), read_only=True) as con:
+        stats = con.execute(
+            """
+            SELECT
+                count(*),
+                sum(CASE WHEN rdtr_comm_share > 0 THEN 1 ELSE 0 END),
+                sum(CASE WHEN commercial_zone_source = 'perwali_direct' THEN 1 ELSE 0 END),
+                sum(CASE WHEN kelurahan_name != '' THEN 1 ELSE 0 END),
+                sum(CASE WHEN bst_stops_500m > 0 THEN 1 ELSE 0 END),
+                min(perwali_nsr_jt),
+                max(perwali_nsr_jt)
+            FROM h3_cells
+            """
+        ).fetchone()
+    n_cells, with_rdtr, direct_perwali, with_kel, with_bst, min_nsr, max_nsr = stats
+    assert with_rdtr / n_cells > 0.85, f"Expected >85% RDTR commercial overlap, got {with_rdtr}/{n_cells}"
+    assert direct_perwali / n_cells > 0.75, f"Expected >75% direct Perwali 24/2024 match, got {direct_perwali}/{n_cells}"
+    assert with_kel / n_cells > 0.95, f"Expected >95% kelurahan mapping, got {with_kel}/{n_cells}"
+    assert with_bst / n_cells > 0.75, f"Expected >75% cells within 500m of Halte BST, got {with_bst}/{n_cells}"
+    assert 1.0 <= float(min_nsr) < float(max_nsr) <= 5.0
+
+
+def test_classify_poi_precision_and_recall_guards():
+    def _classify(name: str, bc: str = "", tp: str = "") -> tuple[set[str], int]:
+        tags_str, _, is_kos = classify_poi(
+            pd.Series({"name": name, "basic_category": bc, "taxonomy_primary": tp, "osm_building": ""})
+        )
+        return ({t for t in tags_str.split(",") if t}, is_kos)
+
+    # False-positive rejections
+    assert "coffee_shop" not in _classify("Bank KB Bukopin Syariah", "bank_or_credit_union", "bank_or_credit_union")[0]
+    assert "coffee_shop" not in _classify("Tokopipacangklong Solo", "food_and_beverage_store", "tobacco_shop")[0]
+    assert _classify("Gereja Pantekosta", "christian_place_of_worship", "pentecostal_place_of_worship")[1] == 0
+    assert _classify("PERSEWAAN KOSTUM ESTHER SOLO BARU", "rental_service", "clothing_rental")[1] == 0
+    assert "minimarket" not in _classify("ATM Bank BCA Indomaret Palur", "atm", "atm")[0]
+    assert "minimarket" not in _classify("Toko Besi Luwes", "hardware_home_and_garden_store", "hardware_store")[0]
+    assert "laundry" not in _classify("Race Car Wash", "automotive_service", "automotive_repair")[0]
+
+    # Indonesian UMKM true-positive recall
+    assert "coffee_shop" in _classify("Warkop Emperan", "restaurant", "restaurant")[0]
+    assert "coffee_shop" in _classify("Kafe Biru", "restaurant", "dim_sum_restaurant")[0]
+    assert "laundry" in _classify("Merpati Loundry", "laundry_service", "laundry_service")[0]
+    assert "minimarket" in _classify("Toko Sembako Anugrah Rahayu", "shopping", "shopping")[0]
+    assert "minimarket" in _classify("Toko Kelontong Vina", "shopping", "shopping")[0]
+    assert _classify("Kosan Serasi 2", "hotel", "hotel")[1] == 1
+    assert _classify("Melati Kos", "lodging", "lodging")[1] == 1
+
+
+def test_multi_source_poi_fusion_populated():
+    with duckdb.connect(str(DB_PATH), read_only=True) as con:
+        rows = con.execute("SELECT source, count(*) FROM poi_entities GROUP BY source").fetchall()
+    counts = {str(src): int(cnt) for src, cnt in rows}
+    for required in ("overture", "osm_overpass", "foursquare_os", "pemkot_wfs"):
+        assert counts.get(required, 0) > 0, f"Expected positive POI count for source '{required}', got {counts}"

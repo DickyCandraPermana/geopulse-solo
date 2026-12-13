@@ -117,8 +117,9 @@ export function BenchmarkModal({
                 Data Nyata {BRAND.city}
               </h3>
               <p className="mt-1 text-[11px] leading-relaxed text-slate-600 dark:text-slate-400">
-                Menggabungkan 349.006 tapak bangunan, data penduduk Kontur H3, serta 14.300+ tempat
-                usaha dari Overture Maps &amp; OpenStreetMap se-{BRAND.cityFormal}.
+                Menggabungkan 349.006 tapak bangunan, data penduduk Kontur H3, 15.875 tempat
+                usaha &amp; fasilitas (Overture, Foursquare OS, OSM &amp; WFS Pemkot), serta pola ruang RDTR, 675 halte BST, dan klasifikasi
+                zona jalan Perwali Surakarta No. 24/2024.
               </p>
             </div>
 
@@ -131,7 +132,7 @@ export function BenchmarkModal({
               </h3>
               <p className="mt-1 text-[11px] leading-relaxed text-slate-600 dark:text-slate-400">
                 Menghitung perkiraan porsi pembeli yang bisa kamu raih jika membuka 1 gerai baru
-                dibandingkan jumlah saingan dalam radius 2 km.
+                dibandingkan jumlah saingan dalam radius 1 km sekitar lokasi.
               </p>
             </div>
 
@@ -276,9 +277,11 @@ export function BenchmarkModal({
                 )}
 
                 <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
-                  Evaluasi menggunakan <strong>5-Fold Spatial K-Means Block CV</strong> dengan 19
-                  fitur eksogen bebas target leakage, Out-of-Fold TreeSHAP, dan model probabilitas
-                  Huff post-entry (+1 gerai) pada 469 sel H3 Res-9 resmi Kota Surakarta.
+                  Evaluasi menggunakan <strong>5-Fold Spatial K-Means Block CV</strong> dengan 21
+                  fitur eksogen bebas target leakage (termasuk RDTR Geoportal Surakarta, Halte BST,
+                  dan kelas zona jalan Perwali No. 24/2024), Out-of-Fold SHAP, dan simulasi
+                  probabilitas Huff post-entry (+1 gerai) pada 469 sel H3 Res-9 resmi Kota
+                  Surakarta.
                 </p>
               </div>
             )}
