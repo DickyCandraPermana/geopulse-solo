@@ -10,6 +10,7 @@ import {
   fetchBoundary,
   fetchCategories,
   fetchHexgrid,
+  fetchOfficialRoads,
   findCounterfactual,
   inspectCell,
 } from "./lib/api";
@@ -75,6 +76,7 @@ export function App() {
   const [riskFilter, setRiskFilter] = useState<RiskFilterType>("all");
   const [cells, setCells] = useState<HexCellSummary[]>([]);
   const [boundaryGeoJson, setBoundaryGeoJson] = useState<Record<string, unknown> | null>(null);
+  const [roadsGeoJson, setRoadsGeoJson] = useState<Record<string, unknown> | null>(null);
 
   const [extruded, setExtruded] = useState(true);
   const [showPois, setShowPois] = useState(true);
@@ -136,6 +138,11 @@ export function App() {
       .then((res) => setBoundaryGeoJson(res.geojson))
       .catch(() => {
         /* non-fatal if boundary outline unavailable */
+      });
+    fetchOfficialRoads("all")
+      .then((res) => setRoadsGeoJson(res.geojson))
+      .catch(() => {
+        /* non-fatal if road corridors unavailable */
       });
   }, []);
 
@@ -329,6 +336,7 @@ export function App() {
               nearbyPois={inspection?.nearby_pois ?? []}
               counterfactual={counterfactual}
               boundaryGeoJson={boundaryGeoJson}
+              roadsGeoJson={roadsGeoJson}
               focusTarget={focusTarget}
               savedCount={savedLocations.length}
               onOpenCompare={() => setShowCompare(true)}

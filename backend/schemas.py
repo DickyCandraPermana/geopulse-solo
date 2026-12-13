@@ -43,6 +43,10 @@ class HexCellSummary(BaseModel):
     target_count: int
     total_pois: int
     road_segments: int
+    major_roads: int = 0
+    bst_stops_500m: int = 0
+    restricted_road_ratio: float = 0.0
+    road_access_score: float = 0.0
     suitability_score: float
     cannibalization_risk: float
     post_entry_market_share: float
@@ -54,6 +58,11 @@ class HexgridResponse(BaseModel):
     category: CategoryType
     count: int
     cells: list[HexCellSummary]
+
+
+class RoadsResponse(BaseModel):
+    count: int
+    geojson: dict[str, Any]
 
 
 class ShapContribution(BaseModel):

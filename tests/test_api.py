@@ -39,6 +39,11 @@ def test_hexgrid_all_categories_latency_and_exact_risk_partition():
         assert 0.0 <= sample["suitability_score"] <= 100.0
         assert 0.0 <= sample["cannibalization_risk"] <= 100.0
         assert 0.0 <= sample["post_entry_market_share"] <= 100.0
+        assert 0.0 <= sample["road_access_score"] <= 100.0
+        assert "major_roads" in sample
+        assert "bst_stops_500m" in sample
+        road_scores = [c["road_access_score"] for c in payload["cells"]]
+        assert max(road_scores) - min(road_scores) >= 40.0
 
         low = client.get(f"/api/v1/hexgrid?category={cat}&risk_filter=low").json()["count"]
         mod = client.get(f"/api/v1/hexgrid?category={cat}&risk_filter=moderate").json()["count"]
@@ -130,6 +135,16 @@ def test_benchmarks_boundary_and_404_contracts():
     bnd_data = bnd.json()
     assert "surakarta" in bnd_data["name"].lower()
     assert bnd_data["geojson"]["type"] == "FeatureCollection"
+
+    roads = client.get("/api/v1/roads?tier=major")
+    assert roads.status_code == 200
+    roads_data = roads.json()
+    assert roads_data["count"] >= 250
+    assert roads_data["geojson"]["type"] == "FeatureCollection"
+    first_road = roads_data["geojson"]["features"][0]
+    assert first_road["geometry"]["type"] == "LineString"
+    for key in ("name", "road_class", "tier"):
+        assert key in first_road["properties"]
 
     assert client.get("/api/v1/inspect/invalid_h3_cell?category=coffee_shop").status_code == 404
     assert (

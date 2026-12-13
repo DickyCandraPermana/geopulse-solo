@@ -7,6 +7,7 @@ import type {
   InspectResponse,
   ModelBenchmark,
   RiskFilterType,
+  RoadsResponse,
   SearchResultItem,
 } from "../types/geopulse";
 
@@ -32,6 +33,11 @@ export function fetchBenchmarks(category?: CategoryType): Promise<ModelBenchmark
 
 export function fetchBoundary(): Promise<BoundaryResponse> {
   return requestJson<BoundaryResponse>("/api/v1/boundary");
+}
+
+export function fetchOfficialRoads(tier: "major" | "all" = "major"): Promise<RoadsResponse> {
+  const params = new URLSearchParams({ tier });
+  return requestJson<RoadsResponse>(`/api/v1/roads?${params.toString()}`);
 }
 
 export function searchLocations(

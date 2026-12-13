@@ -21,6 +21,7 @@ from backend.schemas import (
     InspectResponse,
     ModelBenchmark,
     NearbyPoi,
+    RoadsResponse,
     SearchResultItem,
     ShapContribution,
     ShapDeltaItem,
@@ -91,6 +92,19 @@ def decision_status(suitability: float, risk: float) -> str:
     return "Potensi Moderat"
 
 
+def compute_road_access_score(
+    major_roads: int,
+    road_segments: int,
+    bst_stops_500m: int,
+    restricted_road_ratio: float,
+) -> float:
+    s_major = min(1.0, max(0.0, major_roads / 18.0))
+    s_seg = min(1.0, max(0.0, road_segments / 90.0))
+    s_bst = min(1.0, max(0.0, bst_stops_500m / 25.0))
+    s_open = max(0.0, min(1.0, 1.0 - restricted_road_ratio))
+    return round(100.0 * (0.45 * s_major + 0.25 * s_seg + 0.20 * s_bst + 0.10 * s_open), 1)
+
+
 def haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     r = 6371000.0
     p1, p2 = math.radians(lat1), math.radians(lat2)
@@ -117,6 +131,7 @@ class SpatialService:
         self.db_path = db_path
         self._lock = threading.Lock()
         self._con: Optional[duckdb.DuckDBPyConnection] = None
+        self._roads_cache: dict[str, RoadsResponse] = {}
 
     def _cursor(self) -> duckdb.DuckDBPyConnection:
         with self._lock:
@@ -203,6 +218,55 @@ class SpatialService:
             geojson=json.loads(str(row[2])),
         )
 
+    def get_official_roads(self, tier: str = "major") -> RoadsResponse:
+        if tier in self._roads_cache:
+            return self._roads_cache[tier]
+
+        where_clause = (
+            "WHERE road_class IN ('arteri_primer', 'arteri_sekunder', 'kolektor_primer', 'kolektor_sekunder')"
+            if tier == "major"
+            else ""
+        )
+        with self._cursor() as cur:
+            tables = {r[0] for r in cur.execute("SHOW TABLES").fetchall()}
+            if "official_roads" not in tables:
+                return RoadsResponse(count=0, geojson={"type": "FeatureCollection", "features": []})
+            rows = cur.execute(
+                f"SELECT road_class, remark, geom_json FROM official_roads {where_clause}"
+            ).fetchall()
+
+        features: list[dict] = []
+        for road_class, remark, geom_json in rows:
+            rc = str(road_class or "")
+            try:
+                geom = json.loads(str(geom_json))
+            except Exception:
+                continue
+            if geom.get("type") == "LineString" and isinstance(geom.get("coordinates"), list):
+                geom["coordinates"] = [
+                    [round(float(pt[0]), 5), round(float(pt[1]), 5)]
+                    for pt in geom["coordinates"]
+                    if len(pt) >= 2
+                ]
+            road_tier = (
+                "arteri" if rc.startswith("arteri") else ("kolektor" if rc.startswith("kolektor") else "lokal")
+            )
+            features.append(
+                {
+                    "type": "Feature",
+                    "properties": {
+                        "name": str(remark or ""),
+                        "road_class": rc,
+                        "tier": road_tier,
+                    },
+                    "geometry": geom,
+                }
+            )
+
+        res = RoadsResponse(count=len(features), geojson={"type": "FeatureCollection", "features": features})
+        self._roads_cache[tier] = res
+        return res
+
     def search_locations(self, query: str = "", limit: int = 8) -> list[SearchResultItem]:
         q = query.strip().lower()
         results: list[SearchResultItem] = []
@@ -288,6 +352,7 @@ class SpatialService:
                        c.perwali_nsr_jt, c.rdtr_comm_share,
                        c.lat, c.lon, c.est_population,
                        p.target_count, c.total_pois, c.road_segments,
+                       c.major_roads, c.bst_stops_500m, c.restricted_road_ratio,
                        p.suitability_score, p.cannibalization_risk,
                        p.post_entry_market_share, p.net_feasibility
                 FROM cell_predictions p
@@ -312,11 +377,20 @@ class SpatialService:
                 target_count=int(r[9]),
                 total_pois=int(r[10]),
                 road_segments=int(r[11]),
-                suitability_score=float(r[12]),
-                cannibalization_risk=float(r[13]),
-                post_entry_market_share=float(r[14]),
-                net_feasibility=float(r[15]),
-                decision_status=decision_status(float(r[12]), float(r[13])),
+                major_roads=int(r[12] or 0),
+                bst_stops_500m=int(r[13] or 0),
+                restricted_road_ratio=round(float(r[14] or 0.0), 3),
+                road_access_score=compute_road_access_score(
+                    int(r[12] or 0),
+                    int(r[11]),
+                    int(r[13] or 0),
+                    float(r[14] or 0.0),
+                ),
+                suitability_score=float(r[15]),
+                cannibalization_risk=float(r[16]),
+                post_entry_market_share=float(r[17]),
+                net_feasibility=float(r[18]),
+                decision_status=decision_status(float(r[15]), float(r[16])),
             )
             for r in rows
         ]

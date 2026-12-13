@@ -4,11 +4,12 @@ import { MapboxOverlay } from "@deck.gl/mapbox";
 import { H3HexagonLayer } from "@deck.gl/geo-layers";
 import { ArcLayer, GeoJsonLayer, ScatterplotLayer } from "@deck.gl/layers";
 import { cellToBoundary } from "h3-js";
-import { Box, Eye, Globe, Layers, Scale, X } from "lucide-react";
+import { Box, Eye, Flame, Globe, Layers, Route, Scale, X } from "lucide-react";
 import { BRAND, formatPoiSource } from "../config/brand";
 import type {
   CounterfactualResponse,
   HexCellSummary,
+  MapModeType,
   NearbyPoi,
   RiskFilterType,
 } from "../types/geopulse";
@@ -27,6 +28,7 @@ interface Props {
   nearbyPois: NearbyPoi[];
   counterfactual: CounterfactualResponse | null;
   boundaryGeoJson: Record<string, unknown> | null;
+  roadsGeoJson: Record<string, unknown> | null;
   focusTarget: { lat: number; lon: number; ts: number } | null;
   savedCount: number;
   onOpenCompare: () => void;
@@ -134,6 +136,101 @@ function riskToRgba(
   return [16, 185, 129, fillAlpha];
 }
 
+function roadAccessToRgba(
+  isSelected: boolean,
+  isTarget: boolean,
+  isDark: boolean,
+  opacityPct: number
+): [number, number, number, number] {
+  const factor = Math.max(0, Math.min(100, opacityPct)) / 100;
+  const accentAlpha = factor === 0 ? 0 : Math.max(85, Math.round(160 * factor));
+  if (isTarget) return isDark ? [16, 185, 129, accentAlpha] : [5, 150, 105, accentAlpha];
+  if (isSelected) return isDark ? [45, 212, 191, accentAlpha] : [13, 148, 136, accentAlpha];
+  return [0, 0, 0, 0];
+}
+
+function buildRoadHeatmapGeoJson(
+  cells: HexCellSummary[],
+  roadsGeoJson: Record<string, unknown> | null
+) {
+  const features: {
+    type: "Feature";
+    properties: { weight: number };
+    geometry: { type: "Point"; coordinates: [number, number] };
+  }[] = [];
+
+  const rawFeatures = (roadsGeoJson as {
+    features?: {
+      properties?: { tier?: string };
+      geometry?: { type?: string; coordinates?: [number, number][] };
+    }[];
+  } | null)?.features;
+
+  if (Array.isArray(rawFeatures)) {
+    const stepDeg = 0.00065;
+    for (const f of rawFeatures) {
+      if (f.geometry?.type !== "LineString" || !Array.isArray(f.geometry.coordinates)) continue;
+      const tier = f.properties?.tier;
+      const w = tier === "arteri" ? 1.0 : tier === "kolektor" ? 0.58 : 0.24;
+      const coords = f.geometry.coordinates;
+      if (coords.length === 0) continue;
+      features.push({
+        type: "Feature",
+        properties: { weight: w },
+        geometry: { type: "Point", coordinates: [coords[0][0], coords[0][1]] },
+      });
+      for (let i = 0; i < coords.length - 1; i++) {
+        const [x0, y0] = coords[i];
+        const [x1, y1] = coords[i + 1];
+        const dist = Math.hypot(x1 - x0, y1 - y0);
+        const steps = Math.min(25, Math.max(1, Math.ceil(dist / stepDeg)));
+        for (let s = 1; s <= steps; s++) {
+          const t = s / steps;
+          features.push({
+            type: "Feature",
+            properties: { weight: w },
+            geometry: { type: "Point", coordinates: [x0 + (x1 - x0) * t, y0 + (y1 - y0) * t] },
+          });
+        }
+      }
+    }
+  }
+
+  for (const c of cells) {
+    if (c.road_access_score >= 40) {
+      features.push({
+        type: "Feature",
+        properties: { weight: 0.22 + 0.45 * (c.road_access_score / 100) },
+        geometry: { type: "Point", coordinates: [c.lon, c.lat] },
+      });
+    }
+  }
+
+  return {
+    type: "FeatureCollection" as const,
+    features,
+  };
+}
+
+function formatRoadClass(rc: string): string {
+  switch (rc) {
+    case "arteri_primer":
+      return "Arteri Primer";
+    case "arteri_sekunder":
+      return "Arteri Sekunder";
+    case "kolektor_primer":
+      return "Kolektor Primer";
+    case "kolektor_sekunder":
+      return "Kolektor Sekunder";
+    case "lokal_primer":
+      return "Lokal Primer";
+    case "lokal_sekunder":
+      return "Lokal Sekunder";
+    default:
+      return "Jalan Resmi";
+  }
+}
+
 export function SoloHexMap({
   theme,
   cells,
@@ -148,6 +245,7 @@ export function SoloHexMap({
   nearbyPois,
   counterfactual,
   boundaryGeoJson,
+  roadsGeoJson,
   focusTarget,
   savedCount,
   onOpenCompare,
@@ -161,6 +259,8 @@ export function SoloHexMap({
   onSelectRef.current = onSelectCell;
 
   const [basemap, setBasemap] = useState<"map" | "satellite">("map");
+  const [mapMode, setMapMode] = useState<MapModeType>("risk");
+  const [showRoadCorridors, setShowRoadCorridors] = useState(false);
   const [hexOpacity, setHexOpacity] = useState<number>(getInitialHexOpacity);
   const [hoverInfo, setHoverInfo] = useState<{
     x: number;
@@ -172,6 +272,75 @@ export function SoloHexMap({
     y: number;
     poi: NearbyPoi;
   } | null>(null);
+  const [roadHoverInfo, setRoadHoverInfo] = useState<{
+    x: number;
+    y: number;
+    name: string;
+    roadClass: string;
+  } | null>(null);
+
+  const heatmapStateRef = useRef({ cells, roadsGeoJson, mapMode, hexOpacity });
+  heatmapStateRef.current = { cells, roadsGeoJson, mapMode, hexOpacity };
+
+  const syncRoadHeatmap = () => {
+    const map = mapRef.current;
+    if (!map || !map.isStyleLoaded()) return;
+    const {
+      cells: curCells,
+      roadsGeoJson: curRoads,
+      mapMode: curMode,
+      hexOpacity: curOpacity,
+    } = heatmapStateRef.current;
+    const data = buildRoadHeatmapGeoJson(curCells, curRoads);
+    const existingSource = map.getSource("road-access-points") as
+      | maplibregl.GeoJSONSource
+      | undefined;
+    if (existingSource) {
+      existingSource.setData(data as never);
+    } else {
+      map.addSource("road-access-points", {
+        type: "geojson",
+        data: data as never,
+      });
+    }
+
+    const vis = curMode === "roads" ? "visible" : "none";
+    const hmOpacity = curMode === "roads" ? Math.max(0.25, (curOpacity / 100) * 0.88) : 0;
+    if (!map.getLayer("road-access-heatmap")) {
+      map.addLayer({
+        id: "road-access-heatmap",
+        type: "heatmap",
+        source: "road-access-points",
+        layout: { visibility: vis },
+        paint: {
+          "heatmap-weight": ["get", "weight"],
+          "heatmap-intensity": ["interpolate", ["linear"], ["zoom"], 11, 0.55, 13, 0.9, 15, 1.25],
+          "heatmap-radius": ["interpolate", ["linear"], ["zoom"], 11, 18, 13, 30, 15, 50],
+          "heatmap-color": [
+            "interpolate",
+            ["linear"],
+            ["heatmap-density"],
+            0,
+            "rgba(0,0,0,0)",
+            0.12,
+            "rgba(56,189,248,0.45)",
+            0.32,
+            "#2dd4bf",
+            0.55,
+            "#facc15",
+            0.78,
+            "#f97316",
+            1,
+            "#dc2626",
+          ],
+          "heatmap-opacity": hmOpacity,
+        },
+      });
+    } else {
+      map.setLayoutProperty("road-access-heatmap", "visibility", vis);
+      map.setPaintProperty("road-access-heatmap", "heatmap-opacity", hmOpacity);
+    }
+  };
 
   useEffect(() => {
     try {
@@ -201,6 +370,8 @@ export function SoloHexMap({
       layers: [],
     });
     map.addControl(overlay);
+    map.on("load", syncRoadHeatmap);
+    map.on("style.load", syncRoadHeatmap);
 
     mapRef.current = map;
     overlayRef.current = overlay;
@@ -219,6 +390,10 @@ export function SoloHexMap({
     lastStyleKeyRef.current = nextKey;
     mapRef.current.setStyle(getActiveMapStyle(theme, basemap));
   }, [theme, basemap]);
+
+  useEffect(() => {
+    syncRoadHeatmap();
+  }, [cells, roadsGeoJson, mapMode, hexOpacity]);
 
   useEffect(() => {
     if (!focusTarget || !mapRef.current) return;
@@ -251,7 +426,8 @@ export function SoloHexMap({
       );
     }
 
-    const showExtruded = extruded && hexOpacity > 0;
+    const isRoadMode = mapMode === "roads";
+    const showExtruded = extruded && hexOpacity > 0 && !isRoadMode;
     layers.push(
       new H3HexagonLayer<HexCellSummary>({
         id: "solo-h3-layer",
@@ -264,25 +440,34 @@ export function SoloHexMap({
         getHexagon: (d) => d.h3_id,
         getElevation: (d) => d.suitability_score,
         getFillColor: (d) =>
-          riskToRgba(
-            d.cannibalization_risk,
-            d.h3_id === selectedCellId,
-            d.h3_id === targetCellId,
-            isDark,
-            hexOpacity
-          ),
+          isRoadMode
+            ? roadAccessToRgba(
+                d.h3_id === selectedCellId,
+                d.h3_id === targetCellId,
+                isDark,
+                hexOpacity
+              )
+            : riskToRgba(
+                d.cannibalization_risk,
+                d.h3_id === selectedCellId,
+                d.h3_id === targetCellId,
+                isDark,
+                hexOpacity
+              ),
         getLineColor: (d) => {
           if (d.h3_id === selectedCellId) return isDark ? [45, 212, 191, 255] : [13, 148, 136, 255];
           if (d.h3_id === targetCellId) return [16, 185, 129, 255];
+          if (isRoadMode) return isDark ? [148, 163, 184, 55] : [71, 85, 105, 65];
           return isDark ? [148, 163, 184, 70] : [71, 85, 105, 85];
         },
         lineWidthMinPixels: 1,
         updateTriggers: {
-          getFillColor: [selectedCellId, targetCellId, isDark, hexOpacity],
-          getLineColor: [selectedCellId, targetCellId, isDark],
-          getElevation: [extruded, hexOpacity > 0],
+          getFillColor: [selectedCellId, targetCellId, isDark, hexOpacity, mapMode],
+          getLineColor: [selectedCellId, targetCellId, isDark, mapMode],
+          getElevation: [extruded, hexOpacity > 0, mapMode],
         },
         onHover: (info) => {
+          setRoadHoverInfo(null);
           if (info.object) {
             setHoverInfo({ x: info.x, y: info.y, cell: info.object as HexCellSummary });
           } else {
@@ -296,6 +481,79 @@ export function SoloHexMap({
         },
       })
     );
+
+    if (showRoadCorridors && roadsGeoJson) {
+      const brightMode = isDark || basemap === "satellite";
+      layers.push(
+        new GeoJsonLayer({
+          id: "official-roads-glow-layer",
+          data: roadsGeoJson as never,
+          pickable: false,
+          stroked: true,
+          filled: false,
+          lineCapRounded: true,
+          lineJointRounded: true,
+          lineWidthUnits: "pixels",
+          getLineWidth: (f: { properties?: { tier?: string } }) => {
+            if (f.properties?.tier === "arteri") return 7.0;
+            if (f.properties?.tier === "kolektor") return 4.8;
+            return 3.5;
+          },
+          getLineColor: (f: { properties?: { tier?: string } }) => {
+            if (f.properties?.tier === "arteri") return [245, 158, 11, brightMode ? 95 : 70];
+            if (f.properties?.tier === "kolektor") return [14, 165, 233, brightMode ? 80 : 55];
+            return [100, 116, 139, brightMode ? 55 : 40];
+          },
+          updateTriggers: {
+            getLineColor: [isDark, basemap],
+          },
+        }),
+        new GeoJsonLayer({
+          id: "official-roads-core-layer",
+          data: roadsGeoJson as never,
+          pickable: true,
+          stroked: true,
+          filled: false,
+          lineCapRounded: true,
+          lineJointRounded: true,
+          lineWidthUnits: "pixels",
+          getLineWidth: (f: { properties?: { tier?: string } }) => {
+            if (f.properties?.tier === "arteri") return 3.6;
+            if (f.properties?.tier === "kolektor") return 2.5;
+            return 2.0;
+          },
+          getLineColor: (f: { properties?: { tier?: string } }) => {
+            if (f.properties?.tier === "arteri") {
+              return brightMode ? [251, 191, 36, 245] : [217, 119, 6, 235];
+            }
+            if (f.properties?.tier === "kolektor") {
+              return brightMode ? [56, 189, 248, 225] : [2, 132, 199, 215];
+            }
+            return brightMode ? [203, 213, 225, 205] : [71, 85, 105, 215];
+          },
+          updateTriggers: {
+            getLineColor: [isDark, basemap],
+          },
+          onHover: (info) => {
+            const feat = info.object as
+              | { properties?: { name?: string; road_class?: string } }
+              | undefined;
+            if (feat?.properties) {
+              setHoverInfo(null);
+              setPoiHoverInfo(null);
+              setRoadHoverInfo({
+                x: info.x,
+                y: info.y,
+                name: feat.properties.name || "Koridor Jalan Resmi",
+                roadClass: formatRoadClass(feat.properties.road_class || ""),
+              });
+            } else {
+              setRoadHoverInfo(null);
+            }
+          },
+        })
+      );
+    }
 
     if (selectedCellId || targetCellId) {
       const focusGeoJson = buildFocusHexGeoJson(selectedCellId, targetCellId);
@@ -368,7 +626,21 @@ export function SoloHexMap({
     }
 
     overlayRef.current.setProps({ layers: layers as never[] });
-  }, [theme, basemap, cells, selectedCellId, extruded, showPois, nearbyPois, counterfactual, boundaryGeoJson, hexOpacity]);
+  }, [
+    theme,
+    basemap,
+    mapMode,
+    showRoadCorridors,
+    cells,
+    selectedCellId,
+    extruded,
+    showPois,
+    nearbyPois,
+    counterfactual,
+    boundaryGeoJson,
+    roadsGeoJson,
+    hexOpacity,
+  ]);
 
   const mapWidth = containerRef.current?.clientWidth ?? 800;
   const mapHeight = containerRef.current?.clientHeight ?? 600;
@@ -409,8 +681,29 @@ export function SoloHexMap({
         </div>
       )}
 
+      {/* Road Corridor Hover Tooltip */}
+      {!poiHoverInfo && roadHoverInfo && (
+        <div
+          className="pointer-events-none absolute z-30 w-60 rounded-xl border border-amber-200 bg-white/95 p-3 shadow-xl dark:border-amber-500/40 dark:bg-slate-900/95"
+          style={{
+            left: Math.max(12, Math.min(roadHoverInfo.x + 14, mapWidth - 252)),
+            top: Math.max(12, Math.min(roadHoverInfo.y - 14, mapHeight - 105)),
+          }}
+        >
+          <div className="truncate text-xs font-bold text-slate-900 dark:text-white">
+            {roadHoverInfo.name}
+          </div>
+          <div className="mt-1 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+            Kelas: {roadHoverInfo.roadClass}
+          </div>
+          <div className="mt-1 text-[10px] text-slate-500 dark:text-slate-400">
+            Sumber: Dinas Bina Marga Surakarta
+          </div>
+        </div>
+      )}
+
       {/* Hover Tooltip */}
-      {!poiHoverInfo && hoverInfo && (
+      {!poiHoverInfo && !roadHoverInfo && hoverInfo && (
         <div
           className="pointer-events-none absolute z-30 w-64 rounded-xl border border-slate-200 bg-white/95 p-3 shadow-xl backdrop-blur-md dark:border-slate-700/80 dark:bg-slate-900/95"
           style={{
@@ -423,38 +716,76 @@ export function SoloHexMap({
               {hoverInfo.cell.zone_name}
             </span>
           </div>
-          <div className="mt-2 grid grid-cols-3 gap-2 tabular-nums">
-            <div>
-              <div className="text-[10px] text-slate-500 dark:text-slate-400">Potensi Ramai</div>
-              <div className="text-xs font-bold text-teal-700 dark:text-teal-300">
-                {hoverInfo.cell.suitability_score.toFixed(0)}/100
+          {mapMode === "roads" ? (
+            <>
+              <div className="mt-2 grid grid-cols-3 gap-2 tabular-nums">
+                <div>
+                  <div className="text-[10px] text-slate-500 dark:text-slate-400">Skor Akses</div>
+                  <div className="text-xs font-bold text-amber-600 dark:text-amber-300">
+                    {hoverInfo.cell.road_access_score.toFixed(0)}/100
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-slate-500 dark:text-slate-400">Jalan Utama</div>
+                  <div className="text-xs font-bold text-teal-700 dark:text-teal-300">
+                    {hoverInfo.cell.major_roads} ruas
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-slate-500 dark:text-slate-400">Halte BST</div>
+                  <div className="text-xs font-bold text-sky-700 dark:text-sky-300">
+                    {hoverInfo.cell.bst_stops_500m} titik
+                  </div>
+                </div>
               </div>
-            </div>
-            <div>
-              <div className="text-[10px] text-slate-500 dark:text-slate-400">Saingan</div>
-              <div
-                className={`text-xs font-bold ${
-                  hoverInfo.cell.cannibalization_risk >= 65
-                    ? "text-rose-600 dark:text-rose-400"
-                    : hoverInfo.cell.cannibalization_risk >= 35
-                    ? "text-amber-600 dark:text-amber-300"
-                    : "text-emerald-600 dark:text-emerald-400"
-                }`}
-              >
-                {hoverInfo.cell.cannibalization_risk.toFixed(0)}%
+              <div className="mt-2 flex items-center justify-between border-t border-slate-100 pt-1.5 text-[10px] text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                <span>
+                  {hoverInfo.cell.road_segments} segmen ·{" "}
+                  {Math.round(hoverInfo.cell.restricted_road_ratio * 100)}% jalan sempit
+                </span>
+                <span className="font-medium text-teal-700 dark:text-teal-300">Klik detail</span>
               </div>
-            </div>
-            <div>
-              <div className="text-[10px] text-slate-500 dark:text-slate-400">Porsi Pasar</div>
-              <div className="text-xs font-bold text-emerald-700 dark:text-emerald-300">
-                {hoverInfo.cell.post_entry_market_share.toFixed(0)}%
+            </>
+          ) : (
+            <>
+              <div className="mt-2 grid grid-cols-3 gap-2 tabular-nums">
+                <div>
+                  <div className="text-[10px] text-slate-500 dark:text-slate-400">Potensi Ramai</div>
+                  <div className="text-xs font-bold text-teal-700 dark:text-teal-300">
+                    {hoverInfo.cell.suitability_score.toFixed(0)}/100
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-slate-500 dark:text-slate-400">Saingan</div>
+                  <div
+                    className={`text-xs font-bold ${
+                      hoverInfo.cell.cannibalization_risk >= 65
+                        ? "text-rose-600 dark:text-rose-400"
+                        : hoverInfo.cell.cannibalization_risk >= 35
+                        ? "text-amber-600 dark:text-amber-300"
+                        : "text-emerald-600 dark:text-emerald-400"
+                    }`}
+                  >
+                    {hoverInfo.cell.cannibalization_risk.toFixed(0)}%
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-slate-500 dark:text-slate-400">Porsi Pasar</div>
+                  <div className="text-xs font-bold text-emerald-700 dark:text-emerald-300">
+                    {hoverInfo.cell.post_entry_market_share.toFixed(0)}%
+                  </div>
+                </div>
               </div>
-            </div>
-          </div>
-          <div className="mt-2 flex items-center justify-between border-t border-slate-100 pt-1.5 text-[10px] text-slate-500 dark:border-slate-800 dark:text-slate-400">
-            <span>Ada {hoverInfo.cell.target_count} gerai sejenis</span>
-            <span className="font-medium text-teal-700 dark:text-teal-300">Klik untuk detail</span>
-          </div>
+              <div className="mt-2 flex items-center justify-between border-t border-slate-100 pt-1.5 text-[10px] text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                <span>
+                  {showRoadCorridors
+                    ? `Akses jalan ${hoverInfo.cell.road_access_score.toFixed(0)}/100`
+                    : `Ada ${hoverInfo.cell.target_count} gerai sejenis`}
+                </span>
+                <span className="font-medium text-teal-700 dark:text-teal-300">Klik untuk detail</span>
+              </div>
+            </>
+          )}
         </div>
       )}
 
@@ -508,7 +839,58 @@ export function SoloHexMap({
           ))}
         </div>
 
+        <div
+          className="flex items-center gap-0.5 rounded-xl border border-slate-200 bg-white/95 p-1 shadow-md dark:border-slate-800 dark:bg-slate-900/95"
+          role="group"
+          aria-label="Mode warna peta"
+        >
+          <button
+            type="button"
+            onClick={() => setMapMode("risk")}
+            aria-pressed={mapMode === "risk"}
+            className={`min-h-[30px] rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
+              mapMode === "risk"
+                ? "bg-teal-600 text-white shadow-2xs"
+                : "text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
+            }`}
+          >
+            Risiko
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMapMode("roads");
+              setShowRoadCorridors(true);
+            }}
+            aria-pressed={mapMode === "roads"}
+            className={`inline-flex min-h-[30px] items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
+              mapMode === "roads"
+                ? "bg-amber-500 text-white shadow-2xs"
+                : "text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
+            }`}
+            title="Tampilkan heatmap kepadatan dan akses jalan utama"
+          >
+            <Flame className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Akses Jalan</span>
+          </button>
+        </div>
+
         <div className="flex items-center gap-1 rounded-xl border border-slate-200 bg-white/95 p-1 shadow-md dark:border-slate-800 dark:bg-slate-900/95">
+          <button
+            type="button"
+            onClick={() => setShowRoadCorridors((v) => !v)}
+            aria-pressed={showRoadCorridors}
+            className={`inline-flex min-h-[30px] items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
+              showRoadCorridors
+                ? "bg-amber-50 text-amber-700 ring-1 ring-amber-200 dark:bg-amber-500/20 dark:text-amber-200 dark:ring-amber-500/40"
+                : "text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
+            }`}
+            title="Tampilkan garis jalan arteri dan kolektor resmi Dinas Bina Marga"
+          >
+            <Route className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Koridor</span>
+          </button>
+
           <button
             type="button"
             onClick={onToggleExtruded}
@@ -579,36 +961,74 @@ export function SoloHexMap({
       </div>
 
       {/* Compact Map Legend & Opacity Control */}
-      <div className="pointer-events-auto no-print hidden sm:block absolute bottom-4 left-4 z-10 w-56 rounded-xl border border-slate-200 bg-white/95 px-3.5 py-2.5 text-[11px] shadow-md backdrop-blur-md dark:border-slate-800/90 dark:bg-slate-900/90">
+      <div className="pointer-events-auto no-print hidden sm:block absolute bottom-4 left-4 z-10 w-60 rounded-xl border border-slate-200 bg-white/95 px-3.5 py-2.5 text-[11px] shadow-md backdrop-blur-md dark:border-slate-800/90 dark:bg-slate-900/90">
         <div className="font-bold text-slate-800 dark:text-slate-100 mb-1.5">
-          Panduan Warna Peta ({BRAND.city})
+          {mapMode === "roads"
+            ? `Heatmap Akses Jalan (${BRAND.city})`
+            : `Panduan Warna Peta (${BRAND.city})`}
         </div>
-        <div className="space-y-1 text-slate-600 dark:text-slate-300">
-          <div className="flex items-center gap-2">
-            <span
-              className="h-2.5 w-2.5 rounded-sm bg-emerald-500 transition-opacity"
-              style={{ opacity: Math.max(0.15, hexOpacity / 100) }}
-            />
-            <span>Persaingan Lega (&lt;35%)</span>
+        {mapMode === "roads" ? (
+          <div className="space-y-1.5 text-slate-600 dark:text-slate-300">
+            <div className="h-2.5 w-full rounded-full bg-gradient-to-r from-sky-400 via-amber-400 to-rose-500" />
+            <div className="flex items-center justify-between text-[10px] text-slate-500 dark:text-slate-400">
+              <span>Akses Rendah</span>
+              <span>Sedang</span>
+              <span>Ramai / Utama</span>
+            </div>
+            <div className="text-[10px] text-slate-500 dark:text-slate-400">
+              Panas mengikuti jaringan jalan utama, kolektor, lokal, dan simpul halte BST.
+            </div>
           </div>
-          <div className="flex items-center gap-2">
-            <span
-              className="h-2.5 w-2.5 rounded-sm bg-amber-500 transition-opacity"
-              style={{ opacity: Math.max(0.15, hexOpacity / 100) }}
-            />
-            <span>Persaingan Sedang (35 sampai 65%)</span>
+        ) : (
+          <div className="space-y-1 text-slate-600 dark:text-slate-300">
+            <div className="flex items-center gap-2">
+              <span
+                className="h-2.5 w-2.5 rounded-sm bg-emerald-500 transition-opacity"
+                style={{ opacity: Math.max(0.15, hexOpacity / 100) }}
+              />
+              <span>Persaingan Lega (&lt;35%)</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <span
+                className="h-2.5 w-2.5 rounded-sm bg-amber-500 transition-opacity"
+                style={{ opacity: Math.max(0.15, hexOpacity / 100) }}
+              />
+              <span>Persaingan Sedang (35 sampai 65%)</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <span
+                className="h-2.5 w-2.5 rounded-sm bg-rose-500 transition-opacity"
+                style={{ opacity: Math.max(0.15, hexOpacity / 100) }}
+              />
+              <span>Terlalu Padat (≥65%)</span>
+            </div>
+            <div className="pt-1 text-[10px] text-slate-500 dark:text-slate-400">
+              Tinggi balok 3D = potensi keramaian pembeli
+            </div>
           </div>
-          <div className="flex items-center gap-2">
-            <span
-              className="h-2.5 w-2.5 rounded-sm bg-rose-500 transition-opacity"
-              style={{ opacity: Math.max(0.15, hexOpacity / 100) }}
-            />
-            <span>Terlalu Padat (≥65%)</span>
+        )}
+
+        {showRoadCorridors && (
+          <div className="mt-2 border-t border-slate-200/80 pt-2 space-y-1 text-slate-600 dark:border-slate-800 dark:text-slate-300">
+            <div className="text-[10px] font-semibold text-slate-700 dark:text-slate-200">
+              Koridor Resmi (Bina Marga):
+            </div>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px]">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-0.5 w-3.5 rounded-full bg-amber-500" />
+                Arteri
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-0.5 w-3.5 rounded-full bg-sky-500" />
+                Kolektor
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-0.5 w-3.5 rounded-full bg-slate-400" />
+                Lokal
+              </span>
+            </div>
           </div>
-          <div className="pt-1 text-[10px] text-slate-500 dark:text-slate-400">
-            Tinggi balok 3D = potensi keramaian pembeli
-          </div>
-        </div>
+        )}
 
         <div className="mt-2.5 border-t border-slate-200/80 pt-2 dark:border-slate-800">
           <div className="flex items-center justify-between text-[11px] font-semibold text-slate-700 dark:text-slate-200 mb-1">

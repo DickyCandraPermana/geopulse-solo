@@ -2185,6 +2185,12 @@ def main() -> None:
     if DB_PATH.exists():
         DB_PATH.unlink()
 
+    roads_cache = RAW_DIR / "surakarta_official_roads.parquet"
+    if roads_cache.exists():
+        df_official_roads = pd.read_parquet(roads_cache)[["road_class", "remark", "geom_json"]].copy()
+    else:
+        df_official_roads = pd.DataFrame(columns=["road_class", "remark", "geom_json"])
+
     con = duckdb.connect(str(DB_PATH))
     con.register("h3_cells_df", h3_cells_tbl)
     con.register("poi_df", poi_tbl)
@@ -2192,6 +2198,7 @@ def main() -> None:
     con.register("metrics_df", df_metrics)
     con.register("benchmarks_df", df_benchmarks)
     con.register("boundary_df", df_boundary)
+    con.register("official_roads_df", df_official_roads)
 
     con.execute("CREATE TABLE h3_cells AS SELECT * FROM h3_cells_df")
     con.execute("CREATE TABLE poi_entities AS SELECT * FROM poi_df")
@@ -2199,10 +2206,14 @@ def main() -> None:
     con.execute("CREATE TABLE model_metrics AS SELECT * FROM metrics_df")
     con.execute("CREATE TABLE model_benchmarks AS SELECT * FROM benchmarks_df")
     con.execute("CREATE TABLE admin_boundary AS SELECT * FROM boundary_df")
+    con.execute("CREATE TABLE official_roads AS SELECT * FROM official_roads_df")
     con.close()
 
     size_mb = DB_PATH.stat().st_size / (1024 * 1024)
-    print(f"[DB] Saved {DB_PATH} ({size_mb:.2f} MB) | POIs={len(poi_tbl):,} | Pred rows={len(cell_preds_tbl):,}")
+    print(
+        f"[DB] Saved {DB_PATH} ({size_mb:.2f} MB) | POIs={len(poi_tbl):,} "
+        f"| Pred rows={len(cell_preds_tbl):,} | Official roads={len(df_official_roads):,}"
+    )
 
 
 if __name__ == "__main__":

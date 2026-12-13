@@ -1,5 +1,11 @@
 export type CategoryType = "coffee_shop" | "laundry" | "minimarket";
 export type RiskFilterType = "all" | "low" | "moderate" | "high";
+export type MapModeType = "risk" | "roads";
+
+export interface RoadsResponse {
+  count: number;
+  geojson: Record<string, unknown>;
+}
 
 export interface CategoryMetrics {
   category: CategoryType;
@@ -29,6 +35,10 @@ export interface HexCellSummary {
   target_count: number;
   total_pois: number;
   road_segments: number;
+  major_roads: number;
+  bst_stops_500m: number;
+  restricted_road_ratio: number;
+  road_access_score: number;
   suitability_score: number;
   cannibalization_risk: number;
   post_entry_market_share: number;

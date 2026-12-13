@@ -21,6 +21,7 @@ from backend.schemas import (
     HexgridResponse,
     InspectResponse,
     ModelBenchmark,
+    RoadsResponse,
     SearchResultItem,
 )
 from backend.services.spatial import SpatialService
@@ -88,6 +89,13 @@ def boundary() -> BoundaryResponse:
     if res is None:
         raise HTTPException(status_code=404, detail="Administrative boundary not loaded.")
     return res
+
+
+@app.get("/api/v1/roads", response_model=RoadsResponse)
+def official_roads(
+    tier: str = Query(default="major", pattern="^(major|all)$"),
+) -> RoadsResponse:
+    return service.get_official_roads(tier=tier)
 
 
 @app.get("/api/v1/search", response_model=list[SearchResultItem])
