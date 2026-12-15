@@ -14,6 +14,8 @@ import {
   Download,
   ExternalLink,
   Flame,
+  FolderKanban,
+  FolderPlus,
   Globe,
   Loader2,
   MapPin,
@@ -41,7 +43,9 @@ import { downloadHexKml } from "../lib/kml";
 import type {
   CounterfactualResponse,
   InspectResponse,
+  ProjectResponse,
   ShiftArrival,
+  UserResponse,
 } from "../types/geopulse";
 import { CounterfactualCard } from "./CounterfactualCard";
 import { ShapWaterfallChart } from "./ShapWaterfallChart";
@@ -62,6 +66,13 @@ interface Props {
   onToggleSaveCompare: (item: InspectResponse) => void;
   onOpenCompare: () => void;
   onClose: () => void;
+  user: UserResponse | null;
+  projects: ProjectResponse[];
+  activeProjectId: string | null;
+  savingToProject: boolean;
+  onSelectProject: (projectId: string) => void;
+  onSaveToProject: (item: InspectResponse, targetProjectId?: string) => void;
+  onOpenProjects: () => void;
 }
 
 const BADGE_CLASSES: Record<"rose" | "amber" | "emerald" | "teal", string> = {
@@ -110,6 +121,13 @@ export function InspectorDrawer({
   onToggleSaveCompare,
   onOpenCompare,
   onClose,
+  user,
+  projects,
+  activeProjectId,
+  savingToProject,
+  onSelectProject,
+  onSaveToProject,
+  onOpenProjects,
 }: Props) {
   const [copiedWa, setCopiedWa] = useState(false);
   const [activeTab, setActiveTab] = useState<"analisis" | "sekitar">("analisis");
@@ -200,6 +218,19 @@ export function InspectorDrawer({
   const filteredPois = inspection
     ? inspection.nearby_pois.filter((p) => poiFilter === "ALL" || p.role === poiFilter)
     : [];
+
+  const matchingProjects = inspection
+    ? projects.filter((p) => p.category === inspection.category)
+    : [];
+  const selectedProject =
+    matchingProjects.find((p) => p.id === activeProjectId) ??
+    matchingProjects[0] ??
+    null;
+  const savedInProject = Boolean(
+    inspection &&
+      selectedProject &&
+      selectedProject.locations.some((loc) => loc.h3_id === inspection.h3_id)
+  );
 
   return (
     <aside className="fixed inset-0 z-40 flex w-full flex-col border-l border-slate-200 bg-stone-50/95 overflow-y-auto md:static md:z-auto md:w-[420px] md:shrink-0 md:bg-stone-50/60 dark:border-slate-800/90 dark:bg-slate-950">
@@ -468,6 +499,60 @@ export function InspectorDrawer({
                 <Printer className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Cetak</span>
               </button>
+            </div>
+
+            {/* Save to Survey Project */}
+            <div className="no-print rounded-xl border border-slate-200 bg-white p-2.5 space-y-2 dark:border-slate-800 dark:bg-slate-900/70">
+              {user && matchingProjects.length > 1 && selectedProject && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                    Proyek target:
+                  </span>
+                  <select
+                    value={selectedProject.id}
+                    onChange={(e) => onSelectProject(e.target.value)}
+                    aria-label="Pilih proyek survei"
+                    className="max-w-[210px] rounded-lg border border-slate-200 bg-stone-50 px-2 py-1 text-[11px] font-semibold text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  >
+                    {matchingProjects.map((proj) => (
+                      <option key={proj.id} value={proj.id}>
+                        {proj.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {savedInProject ? (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+                    <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    Tersimpan di {selectedProject?.name}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onOpenProjects}
+                    className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-teal-200 bg-teal-50 px-2.5 py-1 text-[11px] font-bold text-teal-800 hover:bg-teal-100 dark:border-teal-500/30 dark:bg-teal-500/15 dark:text-teal-200 transition"
+                  >
+                    <FolderKanban className="h-3.5 w-3.5" aria-hidden="true" />
+                    Buka Proyek
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={savingToProject}
+                  onClick={() => onSaveToProject(inspection, selectedProject?.id)}
+                  className="flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl border border-teal-200 bg-teal-50/80 px-3 py-2 text-xs font-bold text-teal-800 hover:bg-teal-100 disabled:opacity-60 dark:border-teal-500/30 dark:bg-teal-500/15 dark:text-teal-200 dark:hover:bg-teal-500/25 transition"
+                >
+                  {savingToProject ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  <span>Simpan ke Proyek</span>
+                </button>
+              )}
             </div>
 
             {/* Segmented Detail Tabs */}

@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Coffee,
+  FolderKanban,
   Info,
+  LogOut,
   MapPin,
   Moon,
   Search,
@@ -16,6 +18,7 @@ import type {
   CategoryMetrics,
   CategoryType,
   SearchResultItem,
+  UserResponse,
 } from "../types/geopulse";
 
 interface Props {
@@ -28,6 +31,10 @@ interface Props {
   onGoHome: () => void;
   onSelectSearchResult: (item: SearchResultItem) => void;
   cellCount: number;
+  user: UserResponse | null;
+  projectCount: number;
+  onOpenProjects: () => void;
+  onLogout: () => void;
 }
 
 const CATEGORY_ICONS: Record<CategoryType, typeof Coffee> = {
@@ -46,6 +53,10 @@ export function TopControlBar({
   onGoHome,
   onSelectSearchResult,
   cellCount,
+  user,
+  projectCount,
+  onOpenProjects,
+  onLogout,
 }: Props) {
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<SearchResultItem[]>([]);
@@ -210,8 +221,39 @@ export function TopControlBar({
         </div>
       </div>
 
-      {/* Data Info & Theme Controls */}
+      {/* Proyek, Data Info & Theme Controls */}
       <div className="flex items-center gap-1.5">
+        <button
+          type="button"
+          onClick={onOpenProjects}
+          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-teal-50 px-2.5 py-1.5 text-xs font-bold text-teal-800 ring-1 ring-teal-200 hover:bg-teal-100 dark:bg-teal-500/15 dark:text-teal-200 dark:ring-teal-500/30 dark:hover:bg-teal-500/25 transition"
+          title={
+            user
+              ? `Kelola proyek survei (${user.full_name || user.email})`
+              : "Masuk untuk melihat proyek survei"
+          }
+        >
+          <FolderKanban className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400" aria-hidden="true" />
+          <span>Proyek Saya</span>
+          {user && projectCount > 0 && (
+            <span className="rounded-full bg-teal-600 px-1.5 py-0.2 text-[10px] font-bold text-white tabular-nums">
+              {projectCount}
+            </span>
+          )}
+        </button>
+
+        {user && (
+          <button
+            type="button"
+            onClick={onLogout}
+            className="inline-flex h-[38px] w-[38px] items-center justify-center rounded-xl bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-rose-50 hover:text-rose-700 dark:bg-slate-900 dark:text-slate-300 dark:ring-slate-800 dark:hover:bg-rose-950/40 dark:hover:text-rose-300 transition"
+            title={`Keluar (${user.email})`}
+            aria-label="Keluar dari akun"
+          >
+            <LogOut className="h-4 w-4" />
+          </button>
+        )}
+
         <button
           type="button"
           onClick={onOpenBenchmarks}

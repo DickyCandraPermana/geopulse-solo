@@ -197,3 +197,110 @@ export interface SearchResultItem {
   lat: number;
   lon: number;
 }
+
+export interface UserResponse {
+  id: string;
+  email: string;
+  full_name: string;
+  auth_provider: "email" | "google";
+  notification_email_enabled: boolean;
+  created_at: string;
+}
+
+export interface AuthTokenResponse {
+  access_token: string;
+  token_type: "bearer";
+  expires_in: number;
+  user: UserResponse;
+}
+
+export interface MagicLinkRequestResponse {
+  status: "sent";
+  message: string;
+}
+
+export type LocationStatus =
+  | "incaran"
+  | "survei"
+  | "negosiasi"
+  | "ditolak"
+  | "sudah_buka";
+
+export interface ProjectLocationResponse {
+  id: string;
+  project_id: string;
+  h3_id: string;
+  label: string;
+  lat: number;
+  lon: number;
+  status: LocationStatus;
+  asking_rent_idr_year: number | null;
+  area_sqm: number | null;
+  field_notes: string;
+  baseline_snapshot_id: string | null;
+  opened_at: string | null;
+  is_monitored: boolean;
+  monitored_location_id: string | null;
+  perwali_nsr_jt: number | null;
+  monthly_rent_idr: number | null;
+  rent_per_sqm_year: number | null;
+  rent_vs_nsr_ratio: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProjectResponse {
+  id: string;
+  user_id: string;
+  name: string;
+  category: CategoryType;
+  notes: string;
+  location_count: number;
+  locations: ProjectLocationResponse[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProjectCreatePayload {
+  name: string;
+  category: CategoryType;
+  notes?: string;
+}
+
+export interface ProjectUpdatePayload {
+  name?: string;
+  category?: CategoryType;
+  notes?: string;
+}
+
+export interface ProjectLocationCreatePayload {
+  h3_id: string;
+  label: string;
+  lat?: number;
+  lon?: number;
+  status?: LocationStatus;
+  asking_rent_idr_year?: number | null;
+  area_sqm?: number | null;
+  field_notes?: string;
+}
+
+export interface ProjectLocationUpdatePayload {
+  label?: string;
+  lat?: number;
+  lon?: number;
+  status?: LocationStatus;
+  asking_rent_idr_year?: number | null;
+  area_sqm?: number | null;
+  field_notes?: string;
+}
+
+export interface ImportLocalItemPayload {
+  h3_id: string;
+  label?: string;
+}
+
+export interface ImportLocalPayload {
+  category: CategoryType;
+  items: ImportLocalItemPayload[];
+  project_id?: string;
+}

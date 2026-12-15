@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle } from "lucide-react";
+import { AuthModal } from "./components/AuthModal";
 import { BenchmarkModal } from "./components/BenchmarkModal";
 import { CompareModal } from "./components/CompareModal";
 import { InspectorDrawer } from "./components/InspectorDrawer";
 import { LandingPage } from "./components/LandingPage";
+import { ProjectsView } from "./components/ProjectsView";
 import { SoloHexMap } from "./components/SoloHexMap";
 import { TopControlBar } from "./components/TopControlBar";
+import { CATEGORY_UI } from "./config/brand";
 import {
   fetchBoundary,
   fetchCategories,
@@ -14,15 +17,23 @@ import {
   findCounterfactual,
   inspectCell,
 } from "./lib/api";
+import { logoutSession, refreshSession, verifyMagicLink } from "./lib/auth";
+import {
+  addProjectLocation,
+  createProject,
+  fetchProjects,
+} from "./lib/projects";
 import type {
   CategoryMetrics,
   CategoryType,
   CounterfactualResponse,
   HexCellSummary,
   InspectResponse,
+  ProjectResponse,
   RiskFilterType,
   SearchResultItem,
   ShiftArrival,
+  UserResponse,
 } from "./types/geopulse";
 
 const COMPARE_STORAGE_KEY = "lokapas-compare-v1";
@@ -50,10 +61,18 @@ function getInitialSaved(): InspectResponse[] {
   }
 }
 
+type AppView = "landing" | "workspace" | "projects";
+
+type PendingAuthAction =
+  | { type: "open_projects" }
+  | { type: "save_project"; item: InspectResponse; targetProjectId?: string }
+  | null;
+
 function parseRouteState(): {
-  view: "landing" | "workspace";
+  view: AppView;
   category: CategoryType;
   h3Id: string | null;
+  magicToken: string | null;
 } {
   const path = window.location.pathname;
   const params = new URLSearchParams(window.location.search);
@@ -61,13 +80,19 @@ function parseRouteState(): {
   const validCat: CategoryType =
     catParam === "laundry" || catParam === "minimarket" ? catParam : "coffee_shop";
   const h3Id = params.get("h3");
-  const view = path.startsWith("/cek-lokasi") || Boolean(h3Id) ? "workspace" : "landing";
-  return { view, category: validCat, h3Id };
+  const magicToken = path.startsWith("/auth/magic-link") ? params.get("token") : null;
+  let view: AppView = "landing";
+  if (path.startsWith("/proyek")) {
+    view = "projects";
+  } else if (path.startsWith("/cek-lokasi") || Boolean(h3Id)) {
+    view = "workspace";
+  }
+  return { view, category: validCat, h3Id, magicToken };
 }
 
 export function App() {
   const initialRoute = useRef(parseRouteState());
-  const [view, setView] = useState<"landing" | "workspace">(initialRoute.current.view);
+  const [view, setView] = useState<AppView>(initialRoute.current.view);
   const [theme, setTheme] = useState<"light" | "dark">(getInitialTheme);
   const [categories, setCategories] = useState<CategoryMetrics[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<CategoryType>(
@@ -82,6 +107,20 @@ export function App() {
   const [showPois, setShowPois] = useState(true);
   const [showBenchmarks, setShowBenchmarks] = useState(false);
   const [showCompare, setShowCompare] = useState(false);
+
+  const [user, setUser] = useState<UserResponse | null>(null);
+  const [authChecking, setAuthChecking] = useState(true);
+  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [authContextMsg, setAuthContextMsg] = useState<string | null>(null);
+  const [initialMagicToken, setInitialMagicToken] = useState<string | null>(
+    initialRoute.current.magicToken
+  );
+
+  const [projects, setProjects] = useState<ProjectResponse[]>([]);
+  const [loadingProjects, setLoadingProjects] = useState(false);
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const [savingToProject, setSavingToProject] = useState(false);
+  const pendingAuthActionRef = useRef<PendingAuthAction>(null);
 
   const [savedLocations, setSavedLocations] = useState<InspectResponse[]>(getInitialSaved);
   const [selectedCellId, setSelectedCellId] = useState<string | null>(initialRoute.current.h3Id);
@@ -145,6 +184,63 @@ export function App() {
         /* non-fatal if road corridors unavailable */
       });
   }, []);
+
+  const refreshProjectsList = useCallback(async (): Promise<ProjectResponse[]> => {
+    setLoadingProjects(true);
+    try {
+      const list = await fetchProjects();
+      setProjects(list);
+      setActiveProjectId((prev) =>
+        prev && list.some((p) => p.id === prev) ? prev : list[0]?.id ?? null
+      );
+      return list;
+    } catch {
+      return [];
+    } finally {
+      setLoadingProjects(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const magicToken = initialRoute.current.magicToken;
+
+    const bootstrapSession = async () => {
+      if (magicToken) {
+        try {
+          const auth = await verifyMagicLink(magicToken);
+          if (!active) return;
+          setUser(auth.user);
+          setInitialMagicToken(null);
+          await refreshProjectsList();
+          window.history.replaceState(null, "", "/proyek");
+          setView("projects");
+          return;
+        } catch {
+          if (!active) return;
+          setShowAuthModal(true);
+          setAuthChecking(false);
+          return;
+        }
+      }
+
+      const session = await refreshSession();
+      if (!active) return;
+      if (session) {
+        setUser(session.user);
+        await refreshProjectsList();
+      }
+      setAuthChecking(false);
+    };
+
+    void bootstrapSession().finally(() => {
+      if (active) setAuthChecking(false);
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [refreshProjectsList]);
 
   useEffect(() => {
     if (view !== "workspace") return;
@@ -228,6 +324,128 @@ export function App() {
     setView("landing");
   }, []);
 
+  const navigateToProjects = useCallback(() => {
+    window.history.pushState(null, "", "/proyek");
+    setView("projects");
+  }, []);
+
+  const performSaveToProject = useCallback(
+    async (
+      item: InspectResponse,
+      currentProjects: ProjectResponse[],
+      targetProjectId?: string
+    ) => {
+      setSavingToProject(true);
+      setErrorMsg(null);
+      try {
+        let target =
+          (targetProjectId
+            ? currentProjects.find(
+                (p) => p.id === targetProjectId && p.category === item.category
+              )
+            : undefined) ??
+          currentProjects.find(
+            (p) => p.id === activeProjectId && p.category === item.category
+          ) ??
+          currentProjects.find((p) => p.category === item.category);
+
+        let workingProjects = currentProjects;
+        if (!target) {
+          target = await createProject({
+            name: `Survei ${CATEGORY_UI[item.category].label}`,
+            category: item.category,
+            notes: "",
+          });
+          workingProjects = [target, ...currentProjects];
+        }
+
+        const alreadyExists = target.locations.some(
+          (loc) => loc.h3_id === item.h3_id
+        );
+        if (!alreadyExists) {
+          const addedLoc = await addProjectLocation(target.id, {
+            h3_id: item.h3_id,
+            label: item.zone_name,
+            lat: item.lat,
+            lon: item.lon,
+          });
+          const nextProjects = workingProjects.map((p) =>
+            p.id === target.id
+              ? {
+                  ...p,
+                  location_count: p.locations.length + 1,
+                  locations: [...p.locations, addedLoc],
+                }
+              : p
+          );
+          setProjects(nextProjects);
+        } else {
+          setProjects(workingProjects);
+        }
+        setActiveProjectId(target.id);
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : String(err));
+      } finally {
+        setSavingToProject(false);
+      }
+    },
+    [activeProjectId]
+  );
+
+  const handleSaveToProject = useCallback(
+    (item: InspectResponse, targetProjectId?: string) => {
+      if (!user) {
+        pendingAuthActionRef.current = {
+          type: "save_project",
+          item,
+          targetProjectId,
+        };
+        setAuthContextMsg(
+          "Masuk terlebih dahulu untuk menyimpan lokasi ini ke proyek surveimu."
+        );
+        setShowAuthModal(true);
+        return;
+      }
+      void performSaveToProject(item, projects, targetProjectId);
+    },
+    [user, projects, performSaveToProject]
+  );
+
+  const handleOpenProjects = useCallback(() => {
+    if (!user) {
+      pendingAuthActionRef.current = { type: "open_projects" };
+      setAuthContextMsg(
+        "Masuk untuk membuka daftar proyek survei dan catatan harga sewa."
+      );
+      setShowAuthModal(true);
+      return;
+    }
+    navigateToProjects();
+  }, [user, navigateToProjects]);
+
+  const handleAuthenticated = useCallback(
+    async (authedUser: UserResponse) => {
+      setUser(authedUser);
+      setInitialMagicToken(null);
+      const list = await refreshProjectsList();
+      const pending = pendingAuthActionRef.current;
+      pendingAuthActionRef.current = null;
+      if (pending?.type === "open_projects") {
+        navigateToProjects();
+      } else if (pending?.type === "save_project") {
+        await performSaveToProject(pending.item, list, pending.targetProjectId);
+      }
+    },
+    [refreshProjectsList, navigateToProjects, performSaveToProject]
+  );
+
+  const handleLogout = useCallback(async () => {
+    await logoutSession();
+    setUser(null);
+    setProjects([]);
+    setActiveProjectId(null);
+  }, []);
+
   const handleRunCounterfactual = useCallback(async () => {
     if (!selectedCellId) return;
     setLoadingCounterfactual(true);
@@ -293,6 +511,30 @@ export function App() {
           onOpenWorkspace={navigateToWorkspace}
           onOpenDataModal={() => setShowBenchmarks(true)}
         />
+      ) : view === "projects" ? (
+        <ProjectsView
+          theme={theme}
+          onToggleTheme={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
+          user={user}
+          authChecking={authChecking}
+          projects={projects}
+          loadingProjects={loadingProjects}
+          activeProjectId={activeProjectId}
+          onSelectProject={setActiveProjectId}
+          onProjectsChange={setProjects}
+          onRefreshProjects={async () => {
+            await refreshProjectsList();
+          }}
+          localCompareItems={savedLocations}
+          onClearLocalCompare={() => setSavedLocations([])}
+          onOpenAuth={() => {
+            setAuthContextMsg(null);
+            setShowAuthModal(true);
+          }}
+          onLogout={handleLogout}
+          onGoHome={navigateToLanding}
+          onOpenWorkspace={navigateToWorkspace}
+        />
       ) : (
         <div className="flex h-screen w-screen flex-col overflow-hidden bg-stone-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
           <TopControlBar
@@ -309,6 +551,10 @@ export function App() {
             onGoHome={navigateToLanding}
             onSelectSearchResult={handleSelectSearchResult}
             cellCount={cells.length}
+            user={user}
+            projectCount={projects.length}
+            onOpenProjects={handleOpenProjects}
+            onLogout={handleLogout}
           />
 
           {errorMsg && (
@@ -358,6 +604,13 @@ export function App() {
               savedCount={savedLocations.length}
               onToggleSaveCompare={handleToggleSaveCompare}
               onOpenCompare={() => setShowCompare(true)}
+              user={user}
+              projects={projects}
+              activeProjectId={activeProjectId}
+              savingToProject={savingToProject}
+              onSelectProject={setActiveProjectId}
+              onSaveToProject={handleSaveToProject}
+              onOpenProjects={handleOpenProjects}
               onClose={() => {
                 inspectAbortRef.current?.abort();
                 setSelectedCellId(null);
@@ -393,6 +646,17 @@ export function App() {
         categories={categories}
         selectedCategory={selectedCategory}
         onSelectCategory={setSelectedCategory}
+      />
+
+      <AuthModal
+        open={showAuthModal}
+        onClose={() => {
+          pendingAuthActionRef.current = null;
+          setShowAuthModal(false);
+        }}
+        onAuthenticated={handleAuthenticated}
+        contextMessage={authContextMsg}
+        initialMagicToken={initialMagicToken}
       />
     </>
   );
