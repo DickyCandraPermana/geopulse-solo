@@ -198,11 +198,20 @@ def test_backfill_run_aggregates_cells_and_preserves_v1_tables(tmp_path, monkeyp
 
     def fake_post(url, data, timeout):
         q = data["data"]
+        # Out-of-city POI inside BUF_BBOX (not in core h3_cells h1/h2)
+        out_of_city = {
+            "type": "node",
+            "id": 999,
+            "lat": -7.610,
+            "lon": 110.760,
+            "tags": {"amenity": "cafe", "name": "Kopi Luar Kota"},
+        }
         if '2024-01-01T00:00:00Z' in q:
             elements = [
                 {"type": "node", "id": 101, "lat": c1_lat, "lon": c1_lon, "tags": {"amenity": "cafe", "name": "Kopi Lama"}},
                 {"type": "node", "id": 102, "lat": c1_lat, "lon": c1_lon, "tags": {"amenity": "university", "name": "Kampus A"}},
                 {"type": "node", "id": 103, "lat": c2_lat, "lon": c2_lon, "tags": {"building": "dormitory", "name": "Kost B"}},
+                out_of_city,
             ]
         else:
             elements = [
@@ -210,6 +219,7 @@ def test_backfill_run_aggregates_cells_and_preserves_v1_tables(tmp_path, monkeyp
                 {"type": "node", "id": 104, "lat": c2_lat, "lon": c2_lon, "tags": {"amenity": "cafe", "name": "Kopi Baru"}},
                 {"type": "node", "id": 105, "lat": c1_lat, "lon": c1_lon, "tags": {"shop": "laundry", "name": "Laundry C"}},
                 {"type": "node", "id": 102, "lat": c1_lat, "lon": c1_lon, "tags": {"amenity": "university", "name": "Kampus A"}},
+                out_of_city,
             ]
         return FakeResponse(200, {"elements": elements})
 
@@ -278,5 +288,9 @@ def test_backfill_run_aggregates_cells_and_preserves_v1_tables(tmp_path, monkeyp
 
         poi_2025 = con.execute("SELECT COUNT(*) FROM poi_snapshots WHERE snapshot_id = '2025-01-01'").fetchone()[0]
         assert poi_2025 == 4
+        out_of_city_count = con.execute(
+            "SELECT COUNT(*) FROM poi_snapshots WHERE poi_id = 'osm_node_999'"
+        ).fetchone()[0]
+        assert out_of_city_count == 0
     finally:
         con.close()

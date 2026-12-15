@@ -569,6 +569,7 @@ def run_backfill(
         cells_base = con.execute("SELECT * FROM h3_cells ORDER BY h3_id").df()
         if len(cells_base) == 0:
             raise RuntimeError(f"No rows found in h3_cells at {db_path}.")
+        core_h3_set = set(cells_base["h3_id"].astype(str))
 
         summaries: list[dict[str, Any]] = []
         for cutoff_iso in quarters_list:
@@ -576,13 +577,14 @@ def run_backfill(
             snapshot_id = snapshot_date
             pois_df = fetch_osm_pois_at_date(cutoff_iso, cache_dir, mirrors=mirrors)
             cells_agg = aggregate_historical_cells(cells_base, pois_df)
+            core_pois_df = pois_df[pois_df["h3_id"].astype(str).isin(core_h3_set)].copy()
 
             write_snapshot_history_tables(
                 con,
                 snapshot_id=snapshot_id,
                 snapshot_date=snapshot_date,
                 cells_df=cells_agg,
-                pois_df=pois_df,
+                pois_df=core_pois_df,
                 overture_release="",
                 fsq_release="",
                 osm_cutoff_date=snapshot_date,
@@ -596,7 +598,7 @@ def run_backfill(
                 {
                     "snapshot_id": snapshot_id,
                     "osm_cutoff_date": snapshot_date,
-                    "poi_count": int(len(pois_df)),
+                    "poi_count": int(len(core_pois_df)),
                     "cell_snapshot_rows": int(len(cells_agg)),
                     "source_completeness": source_completeness,
                 }
