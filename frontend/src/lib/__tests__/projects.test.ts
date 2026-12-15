@@ -1,9 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
+  appendLocationToProjectInList,
   formatRentComparisonHint,
   groupLocalCompareByCategory,
   LOCATION_STATUS_META,
+  saveLocationToCategoryProject,
+  upsertProjectInList,
 } from "../projects";
+import { buildWorkspaceUrl, parseRouteState } from "../routes";
+import type { ProjectLocationResponse, ProjectResponse } from "../../types/geopulse";
 
 describe("formatRentComparisonHint", () => {
   it("computes monthly rent and compares against Perwali NSR index", () => {
@@ -57,5 +62,124 @@ describe("LOCATION_STATUS_META", () => {
     for (const meta of Object.values(LOCATION_STATUS_META)) {
       expect(meta.label).not.toContain("\u2014");
     }
+  });
+});
+
+describe("saveLocationToCategoryProject", () => {
+  it("commits newly created project before addProjectLocation fails to prevent duplicates on retry", async () => {
+    let stateProjects: ProjectResponse[] = [];
+    const createdProject: ProjectResponse = {
+      id: "proj-1",
+      user_id: "user-1",
+      name: "Survei Kedai Kopi",
+      category: "coffee_shop",
+      notes: "",
+      location_count: 0,
+      locations: [],
+      created_at: "2026-12-15T00:00:00Z",
+      updated_at: "2026-12-15T00:00:00Z",
+    };
+    const addedLocation: ProjectLocationResponse = {
+      id: "loc-1",
+      project_id: "proj-1",
+      h3_id: "898d8242003ffff",
+      label: "Manahan",
+      lat: -7.556,
+      lon: 110.806,
+      status: "incaran",
+      asking_rent_idr_year: null,
+      area_sqm: null,
+      field_notes: "",
+      baseline_snapshot_id: null,
+      opened_at: null,
+      is_monitored: false,
+      monitored_location_id: null,
+      perwali_nsr_jt: 4.4,
+      monthly_rent_idr: null,
+      rent_per_sqm_year: null,
+      rent_vs_nsr_ratio: null,
+      created_at: "2026-12-15T00:00:00Z",
+      updated_at: "2026-12-15T00:00:00Z",
+    };
+
+    const createProjectFn = vi.fn(async () => createdProject);
+    const addLocationFn = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Network timeout"))
+      .mockResolvedValueOnce(addedLocation);
+
+    const item = {
+      h3_id: "898d8242003ffff",
+      zone_name: "Manahan",
+      category: "coffee_shop" as const,
+      lat: -7.556,
+      lon: 110.806,
+    };
+
+    await expect(
+      saveLocationToCategoryProject({
+        item,
+        projects: stateProjects,
+        activeProjectId: null,
+        defaultProjectName: "Survei Kedai Kopi",
+        onProjectEnsured: (project, wasCreated) => {
+          if (wasCreated) {
+            stateProjects = upsertProjectInList(stateProjects, project);
+          }
+        },
+        createProjectFn,
+        addLocationFn,
+      })
+    ).rejects.toThrow("Network timeout");
+
+    // Project must already be committed to state despite addLocationFn failure
+    expect(stateProjects).toHaveLength(1);
+    expect(stateProjects[0].id).toBe("proj-1");
+
+    // Retry with updated state reuses proj-1 and does not create a duplicate project
+    const retryRes = await saveLocationToCategoryProject({
+      item,
+      projects: stateProjects,
+      activeProjectId: "proj-1",
+      defaultProjectName: "Survei Kedai Kopi",
+      createProjectFn,
+      addLocationFn,
+    });
+
+    expect(createProjectFn).toHaveBeenCalledTimes(1);
+    expect(addLocationFn).toHaveBeenCalledTimes(2);
+    expect(retryRes.wasCreated).toBe(false);
+    expect(retryRes.addedLocation?.id).toBe("loc-1");
+
+    stateProjects = appendLocationToProjectInList(
+      stateProjects,
+      retryRes.project.id,
+      retryRes.addedLocation!
+    );
+    expect(stateProjects[0].location_count).toBe(1);
+    expect(stateProjects[0].locations[0].h3_id).toBe("898d8242003ffff");
+  });
+});
+
+describe("routes parsing and workspace jump URL", () => {
+  it("parses /proyek, /cek-lokasi?h3=..., and /auth/magic-link", () => {
+    const jumpUrl = buildWorkspaceUrl("laundry", "898d8242007ffff");
+    expect(jumpUrl).toBe("/cek-lokasi?kategori=laundry&h3=898d8242007ffff");
+
+    const parsedJump = parseRouteState("/cek-lokasi", "?kategori=laundry&h3=898d8242007ffff");
+    expect(parsedJump).toEqual({
+      view: "workspace",
+      category: "laundry",
+      h3Id: "898d8242007ffff",
+      magicToken: null,
+    });
+
+    expect(parseRouteState("/proyek", "").view).toBe("projects");
+    expect(parseRouteState("/auth/magic-link", "?token=abc123456789")).toEqual({
+      view: "landing",
+      category: "coffee_shop",
+      h3Id: null,
+      magicToken: "abc123456789",
+    });
   });
 });

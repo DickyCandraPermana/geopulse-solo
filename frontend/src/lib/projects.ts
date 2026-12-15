@@ -239,3 +239,102 @@ export function importLocalCandidates(
     body: JSON.stringify(payload),
   });
 }
+
+export function upsertProjectInList(
+  projects: ProjectResponse[],
+  project: ProjectResponse
+): ProjectResponse[] {
+  const exists = projects.some((p) => p.id === project.id);
+  if (exists) {
+    return projects.map((p) => (p.id === project.id ? project : p));
+  }
+  return [project, ...projects];
+}
+
+export function appendLocationToProjectInList(
+  projects: ProjectResponse[],
+  projectId: string,
+  location: ProjectLocationResponse
+): ProjectResponse[] {
+  return projects.map((p) => {
+    if (p.id !== projectId) return p;
+    if (p.locations.some((loc) => loc.h3_id === location.h3_id)) return p;
+    const nextLocations = [...p.locations, location];
+    return {
+      ...p,
+      location_count: nextLocations.length,
+      locations: nextLocations,
+    };
+  });
+}
+
+export interface SaveLocationToProjectOptions {
+  item: {
+    h3_id: string;
+    zone_name: string;
+    category: CategoryType;
+    lat: number;
+    lon: number;
+  };
+  projects: ProjectResponse[];
+  activeProjectId: string | null;
+  targetProjectId?: string;
+  defaultProjectName: string;
+  onProjectEnsured?: (project: ProjectResponse, wasCreated: boolean) => void;
+  createProjectFn?: typeof createProject;
+  addLocationFn?: typeof addProjectLocation;
+}
+
+export async function saveLocationToCategoryProject({
+  item,
+  projects,
+  activeProjectId,
+  targetProjectId,
+  defaultProjectName,
+  onProjectEnsured,
+  createProjectFn = createProject,
+  addLocationFn = addProjectLocation,
+}: SaveLocationToProjectOptions): Promise<{
+  project: ProjectResponse;
+  addedLocation: ProjectLocationResponse | null;
+  wasCreated: boolean;
+}> {
+  let target =
+    (targetProjectId
+      ? projects.find(
+          (p) => p.id === targetProjectId && p.category === item.category
+        )
+      : undefined) ??
+    projects.find(
+      (p) => p.id === activeProjectId && p.category === item.category
+    ) ??
+    projects.find((p) => p.category === item.category);
+
+  let wasCreated = false;
+  if (!target) {
+    target = await createProjectFn({
+      name: defaultProjectName,
+      category: item.category,
+      notes: "",
+    });
+    wasCreated = true;
+    // Commit immediately so a subsequent addLocationFn failure cannot orphan the project
+    onProjectEnsured?.(target, true);
+  } else {
+    onProjectEnsured?.(target, false);
+  }
+
+  const alreadyExists = target.locations.some((loc) => loc.h3_id === item.h3_id);
+  if (alreadyExists) {
+    return { project: target, addedLocation: null, wasCreated };
+  }
+
+  const addedLocation = await addLocationFn(target.id, {
+    h3_id: item.h3_id,
+    label: item.zone_name,
+    lat: item.lat,
+    lon: item.lon,
+  });
+
+  return { project: target, addedLocation, wasCreated };
+}

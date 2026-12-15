@@ -19,10 +19,16 @@ import {
 } from "./lib/api";
 import { logoutSession, refreshSession, verifyMagicLink } from "./lib/auth";
 import {
-  addProjectLocation,
-  createProject,
+  appendLocationToProjectInList,
   fetchProjects,
+  saveLocationToCategoryProject,
+  upsertProjectInList,
 } from "./lib/projects";
+import {
+  buildWorkspaceUrl,
+  parseRouteState,
+  type AppView,
+} from "./lib/routes";
 import type {
   CategoryMetrics,
   CategoryType,
@@ -61,37 +67,15 @@ function getInitialSaved(): InspectResponse[] {
   }
 }
 
-type AppView = "landing" | "workspace" | "projects";
-
 type PendingAuthAction =
   | { type: "open_projects" }
   | { type: "save_project"; item: InspectResponse; targetProjectId?: string }
   | null;
 
-function parseRouteState(): {
-  view: AppView;
-  category: CategoryType;
-  h3Id: string | null;
-  magicToken: string | null;
-} {
-  const path = window.location.pathname;
-  const params = new URLSearchParams(window.location.search);
-  const catParam = params.get("kategori");
-  const validCat: CategoryType =
-    catParam === "laundry" || catParam === "minimarket" ? catParam : "coffee_shop";
-  const h3Id = params.get("h3");
-  const magicToken = path.startsWith("/auth/magic-link") ? params.get("token") : null;
-  let view: AppView = "landing";
-  if (path.startsWith("/proyek")) {
-    view = "projects";
-  } else if (path.startsWith("/cek-lokasi") || Boolean(h3Id)) {
-    view = "workspace";
-  }
-  return { view, category: validCat, h3Id, magicToken };
-}
-
 export function App() {
-  const initialRoute = useRef(parseRouteState());
+  const initialRoute = useRef(
+    parseRouteState(window.location.pathname, window.location.search)
+  );
   const [view, setView] = useState<AppView>(initialRoute.current.view);
   const [theme, setTheme] = useState<"light" | "dark">(getInitialTheme);
   const [categories, setCategories] = useState<CategoryMetrics[]>([]);
@@ -158,16 +142,30 @@ export function App() {
     }
   }, [savedLocations]);
 
+  const resetInspectionState = useCallback(() => {
+    inspectAbortRef.current?.abort();
+    setSelectedCellId(null);
+    setInspection(null);
+    setCounterfactual(null);
+    setArrivedFromShift(null);
+  }, []);
+
   useEffect(() => {
     const onPopState = () => {
-      const next = parseRouteState();
+      const next = parseRouteState(
+        window.location.pathname,
+        window.location.search
+      );
       setView(next.view);
       setSelectedCategory(next.category);
       setPendingSelectId(next.h3Id);
+      if (!next.h3Id) {
+        resetInspectionState();
+      }
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, []);
+  }, [resetInspectionState]);
 
   useEffect(() => {
     fetchCategories()
@@ -245,14 +243,7 @@ export function App() {
   useEffect(() => {
     if (view !== "workspace") return;
     const ctrl = new AbortController();
-    inspectAbortRef.current?.abort();
     setErrorMsg(null);
-    setCounterfactual(null);
-    setArrivedFromShift(null);
-    if (!pendingSelectId) {
-      setInspection(null);
-      setSelectedCellId(null);
-    }
 
     fetchHexgrid(selectedCategory, riskFilter, ctrl.signal)
       .then((res) => setCells(res.cells))
@@ -261,7 +252,7 @@ export function App() {
       });
 
     return () => ctrl.abort();
-  }, [view, selectedCategory, riskFilter, pendingSelectId]);
+  }, [view, selectedCategory, riskFilter]);
 
   const handleSelectCell = useCallback(
     async (
@@ -309,14 +300,15 @@ export function App() {
   const navigateToWorkspace = useCallback(
     (opts?: { category?: CategoryType; h3Id?: string }) => {
       const nextCat = opts?.category ?? selectedCategory;
-      const params = new URLSearchParams({ kategori: nextCat });
-      if (opts?.h3Id) params.set("h3", opts.h3Id);
-      window.history.pushState(null, "", `/cek-lokasi?${params.toString()}`);
+      window.history.pushState(null, "", buildWorkspaceUrl(nextCat, opts?.h3Id));
+      if (!opts?.h3Id) {
+        resetInspectionState();
+      }
       setSelectedCategory(nextCat);
       setPendingSelectId(opts?.h3Id ?? null);
       setView("workspace");
     },
-    [selectedCategory]
+    [selectedCategory, resetInspectionState]
   );
 
   const navigateToLanding = useCallback(() => {
@@ -338,51 +330,24 @@ export function App() {
       setSavingToProject(true);
       setErrorMsg(null);
       try {
-        let target =
-          (targetProjectId
-            ? currentProjects.find(
-                (p) => p.id === targetProjectId && p.category === item.category
-              )
-            : undefined) ??
-          currentProjects.find(
-            (p) => p.id === activeProjectId && p.category === item.category
-          ) ??
-          currentProjects.find((p) => p.category === item.category);
-
-        let workingProjects = currentProjects;
-        if (!target) {
-          target = await createProject({
-            name: `Survei ${CATEGORY_UI[item.category].label}`,
-            category: item.category,
-            notes: "",
-          });
-          workingProjects = [target, ...currentProjects];
-        }
-
-        const alreadyExists = target.locations.some(
-          (loc) => loc.h3_id === item.h3_id
-        );
-        if (!alreadyExists) {
-          const addedLoc = await addProjectLocation(target.id, {
-            h3_id: item.h3_id,
-            label: item.zone_name,
-            lat: item.lat,
-            lon: item.lon,
-          });
-          const nextProjects = workingProjects.map((p) =>
-            p.id === target.id
-              ? {
-                  ...p,
-                  location_count: p.locations.length + 1,
-                  locations: [...p.locations, addedLoc],
-                }
-              : p
+        const { project, addedLocation } = await saveLocationToCategoryProject({
+          item,
+          projects: currentProjects,
+          activeProjectId,
+          targetProjectId,
+          defaultProjectName: `Survei ${CATEGORY_UI[item.category].label}`,
+          onProjectEnsured: (ensured, wasCreated) => {
+            if (wasCreated) {
+              setProjects((prev) => upsertProjectInList(prev, ensured));
+            }
+            setActiveProjectId(ensured.id);
+          },
+        });
+        if (addedLocation) {
+          setProjects((prev) =>
+            appendLocationToProjectInList(prev, project.id, addedLocation)
           );
-          setProjects(nextProjects);
-        } else {
-          setProjects(workingProjects);
         }
-        setActiveProjectId(target.id);
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : String(err));
       } finally {
@@ -542,7 +507,7 @@ export function App() {
             selectedCategory={selectedCategory}
             onSelectCategory={(cat) => {
               setPendingSelectId(null);
-              setArrivedFromShift(null);
+              resetInspectionState();
               setSelectedCategory(cat);
             }}
             theme={theme}
@@ -572,7 +537,7 @@ export function App() {
               onSelectCell={(id) => handleSelectCell(id, false)}
               riskFilter={riskFilter}
               onChangeRiskFilter={(rf) => {
-                setArrivedFromShift(null);
+                resetInspectionState();
                 setRiskFilter(rf);
               }}
               extruded={extruded}
@@ -611,13 +576,7 @@ export function App() {
               onSelectProject={setActiveProjectId}
               onSaveToProject={handleSaveToProject}
               onOpenProjects={handleOpenProjects}
-              onClose={() => {
-                inspectAbortRef.current?.abort();
-                setSelectedCellId(null);
-                setInspection(null);
-                setCounterfactual(null);
-                setArrivedFromShift(null);
-              }}
+              onClose={resetInspectionState}
             />
           </main>
         </div>
@@ -634,9 +593,7 @@ export function App() {
         }
         onClear={() => setSavedLocations([])}
         onJumpTo={(h3Id, cat) => {
-          setSelectedCategory(cat);
-          setPendingSelectId(h3Id);
-          setView("workspace");
+          navigateToWorkspace({ category: cat, h3Id });
         }}
       />
 
