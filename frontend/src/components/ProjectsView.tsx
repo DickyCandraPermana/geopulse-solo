@@ -10,6 +10,7 @@ import {
   MapPin,
   Moon,
   Plus,
+  Radar,
   ShieldCheck,
   Sun,
   Trash2,
@@ -33,10 +34,14 @@ import type {
   CategoryType,
   InspectResponse,
   LocationStatus,
+  MonitorResponse,
   ProjectLocationResponse,
   ProjectResponse,
+  RadarAlertResponse,
   UserResponse,
 } from "../types/geopulse";
+import { AlertsBell } from "./AlertsBell";
+import { RadarPanel } from "./RadarPanel";
 
 interface Props {
   theme: "light" | "dark";
@@ -55,6 +60,13 @@ interface Props {
   onLogout: () => void;
   onGoHome: () => void;
   onOpenWorkspace: (opts?: { category?: CategoryType; h3Id?: string }) => void;
+  alerts?: RadarAlertResponse[];
+  loadingAlerts?: boolean;
+  alertsError?: string | null;
+  onRefreshAlerts?: () => void;
+  onAlertRead?: (updated: RadarAlertResponse) => void;
+  onJumpToMonitor?: (alert: RadarAlertResponse) => void;
+  onMonitorUpdated?: (monitor: MonitorResponse) => void;
 }
 
 const STATUS_BADGE_CLASSES: Record<
@@ -99,6 +111,7 @@ interface CandidateCardProps {
   onUpdated: (updated: ProjectLocationResponse) => void;
   onDeleted: (locId: string) => void;
   onJumpToMap: (h3Id: string, category: CategoryType) => void;
+  onMonitorUpdated?: (monitor: MonitorResponse) => void;
 }
 
 function CandidateLocationCard({
@@ -108,6 +121,7 @@ function CandidateLocationCard({
   onUpdated,
   onDeleted,
   onJumpToMap,
+  onMonitorUpdated,
 }: CandidateCardProps) {
   const [label, setLabel] = useState(location.label);
   const [status, setStatus] = useState<LocationStatus>(location.status);
@@ -124,6 +138,13 @@ function CandidateLocationCard({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [cardError, setCardError] = useState<string | null>(null);
+  const [radarOpen, setRadarOpen] = useState(false);
+
+  useEffect(() => {
+    if (location.status !== "sudah_buka" || !location.monitored_location_id) {
+      setRadarOpen(false);
+    }
+  }, [location.status, location.monitored_location_id]);
 
   useEffect(() => {
     setLabel(location.label);
@@ -210,10 +231,8 @@ function CandidateLocationCard({
   };
 
   return (
-    <form
-      onSubmit={handleSave}
-      className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs space-y-3.5 dark:border-slate-800 dark:bg-slate-900/80"
-    >
+    <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs space-y-3.5 dark:border-slate-800 dark:bg-slate-900/80">
+      <form onSubmit={handleSave} className="space-y-3.5">
       {/* Top Row: Name, Code, Status & Dipantau Badge */}
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
@@ -247,7 +266,23 @@ function CandidateLocationCard({
           </p>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {location.status === "sudah_buka" && location.monitored_location_id && (
+            <button
+              type="button"
+              aria-expanded={radarOpen}
+              onClick={() => setRadarOpen((open) => !open)}
+              className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-bold transition ${
+                radarOpen
+                  ? "border-teal-700 bg-teal-700 text-white hover:bg-teal-800"
+                  : "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-200 dark:hover:bg-emerald-500/25"
+              }`}
+            >
+              <Radar className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{radarOpen ? "Tutup Radar Area" : "Buka Radar Area"}</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => onJumpToMap(location.h3_id, category)}
@@ -412,7 +447,19 @@ function CandidateLocationCard({
           <span>{savedFlag && !isDirty ? "Tersimpan" : "Simpan Perubahan"}</span>
         </button>
       </div>
-    </form>
+      </form>
+
+      {radarOpen && location.status === "sudah_buka" && location.monitored_location_id && (
+        <div className="pt-1">
+          <RadarPanel
+            monitorId={location.monitored_location_id}
+            locationLabel={location.label}
+            onJumpToMap={onJumpToMap}
+            onMonitorUpdated={onMonitorUpdated}
+          />
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -433,6 +480,13 @@ export function ProjectsView({
   onLogout,
   onGoHome,
   onOpenWorkspace,
+  alerts = [],
+  loadingAlerts = false,
+  alertsError = null,
+  onRefreshAlerts,
+  onAlertRead,
+  onJumpToMonitor,
+  onMonitorUpdated,
 }: Props) {
   const [showNewForm, setShowNewForm] = useState(false);
   const [newName, setNewName] = useState("");
@@ -610,6 +664,16 @@ export function ProjectsView({
 
           {user ? (
             <div className="flex items-center gap-1.5">
+              {onAlertRead && onJumpToMonitor && (
+                <AlertsBell
+                  alerts={alerts}
+                  loading={loadingAlerts}
+                  error={alertsError}
+                  onRefresh={onRefreshAlerts}
+                  onAlertRead={onAlertRead}
+                  onJumpToMonitor={onJumpToMonitor}
+                />
+              )}
               <span className="hidden sm:inline-block max-w-[160px] truncate rounded-xl bg-stone-100 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-200">
                 {user.full_name || user.email}
               </span>
@@ -966,6 +1030,7 @@ export function ProjectsView({
                             onJumpToMap={(h3Id, cat) =>
                               onOpenWorkspace({ category: cat, h3Id })
                             }
+                            onMonitorUpdated={onMonitorUpdated}
                           />
                         ))}
                       </div>

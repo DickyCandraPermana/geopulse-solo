@@ -19,6 +19,12 @@ import {
 } from "./lib/api";
 import { logoutSession, refreshSession, verifyMagicLink } from "./lib/auth";
 import {
+  fetchAlerts,
+  fetchMonitorRadar,
+  fetchMonitors,
+  resolveAlertMapTarget,
+} from "./lib/monitors";
+import {
   appendLocationToProjectInList,
   fetchProjects,
   saveLocationToCategoryProject,
@@ -35,7 +41,9 @@ import type {
   CounterfactualResponse,
   HexCellSummary,
   InspectResponse,
+  MonitorResponse,
   ProjectResponse,
+  RadarAlertResponse,
   RiskFilterType,
   SearchResultItem,
   ShiftArrival,
@@ -105,6 +113,11 @@ export function App() {
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [savingToProject, setSavingToProject] = useState(false);
   const pendingAuthActionRef = useRef<PendingAuthAction>(null);
+
+  const [monitors, setMonitors] = useState<MonitorResponse[]>([]);
+  const [alerts, setAlerts] = useState<RadarAlertResponse[]>([]);
+  const [loadingAlerts, setLoadingAlerts] = useState(false);
+  const [alertsError, setAlertsError] = useState<string | null>(null);
 
   const [savedLocations, setSavedLocations] = useState<InspectResponse[]>(getInitialSaved);
   const [selectedCellId, setSelectedCellId] = useState<string | null>(initialRoute.current.h3Id);
@@ -199,6 +212,23 @@ export function App() {
     }
   }, []);
 
+  const refreshMonitoringState = useCallback(async () => {
+    setLoadingAlerts(true);
+    setAlertsError(null);
+    try {
+      const [monitorList, alertList] = await Promise.all([
+        fetchMonitors(true),
+        fetchAlerts(),
+      ]);
+      setMonitors(monitorList);
+      setAlerts(alertList);
+    } catch (err) {
+      setAlertsError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoadingAlerts(false);
+    }
+  }, []);
+
   useEffect(() => {
     let active = true;
     const magicToken = initialRoute.current.magicToken;
@@ -210,7 +240,7 @@ export function App() {
           if (!active) return;
           setUser(auth.user);
           setInitialMagicToken(null);
-          await refreshProjectsList();
+          await Promise.all([refreshProjectsList(), refreshMonitoringState()]);
           window.history.replaceState(null, "", "/proyek");
           setView("projects");
           return;
@@ -226,7 +256,7 @@ export function App() {
       if (!active) return;
       if (session) {
         setUser(session.user);
-        await refreshProjectsList();
+        await Promise.all([refreshProjectsList(), refreshMonitoringState()]);
       }
       setAuthChecking(false);
     };
@@ -238,7 +268,7 @@ export function App() {
     return () => {
       active = false;
     };
-  }, [refreshProjectsList]);
+  }, [refreshProjectsList, refreshMonitoringState]);
 
   useEffect(() => {
     if (view !== "workspace") return;
@@ -394,14 +424,22 @@ export function App() {
       pendingAuthActionRef.current = null;
       setUser(authedUser);
       setInitialMagicToken(null);
-      const list = await refreshProjectsList();
+      const [list] = await Promise.all([
+        refreshProjectsList(),
+        refreshMonitoringState(),
+      ]);
       if (pending?.type === "open_projects") {
         navigateToProjects();
       } else if (pending?.type === "save_project") {
         await performSaveToProject(pending.item, list, pending.targetProjectId);
       }
     },
-    [refreshProjectsList, navigateToProjects, performSaveToProject]
+    [
+      refreshProjectsList,
+      refreshMonitoringState,
+      navigateToProjects,
+      performSaveToProject,
+    ]
   );
 
   const handleCloseAuthModal = useCallback(() => {
@@ -414,6 +452,47 @@ export function App() {
     setUser(null);
     setProjects([]);
     setActiveProjectId(null);
+    setMonitors([]);
+    setAlerts([]);
+    setAlertsError(null);
+  }, []);
+
+  const handleAlertRead = useCallback((updatedAlert: RadarAlertResponse) => {
+    setAlerts((prev) =>
+      prev.map((item) => (item.id === updatedAlert.id ? updatedAlert : item))
+    );
+  }, []);
+
+  const handleJumpToMonitor = useCallback(
+    async (alert: RadarAlertResponse) => {
+      let target = resolveAlertMapTarget(alert, monitors);
+      if (!target) {
+        try {
+          const radar = await fetchMonitorRadar(alert.monitored_location_id);
+          target = {
+            h3Id: radar.monitor.h3_id,
+            category: radar.monitor.category,
+          };
+          setMonitors((prev) =>
+            prev.some((m) => m.id === radar.monitor.id) ? prev : [radar.monitor, ...prev]
+          );
+        } catch (err) {
+          setErrorMsg(err instanceof Error ? err.message : String(err));
+          return;
+        }
+      }
+      setRiskFilter("all");
+      navigateToWorkspace({ category: target.category, h3Id: target.h3Id });
+    },
+    [monitors, navigateToWorkspace]
+  );
+
+  const handleMonitorUpdated = useCallback((updated: MonitorResponse) => {
+    setMonitors((prev) =>
+      prev.some((m) => m.id === updated.id)
+        ? prev.map((m) => (m.id === updated.id ? updated : m))
+        : [updated, ...prev]
+    );
   }, []);
 
   const handleRunCounterfactual = useCallback(async () => {
@@ -504,6 +583,17 @@ export function App() {
           onLogout={handleLogout}
           onGoHome={navigateToLanding}
           onOpenWorkspace={navigateToWorkspace}
+          alerts={alerts}
+          loadingAlerts={loadingAlerts}
+          alertsError={alertsError}
+          onRefreshAlerts={() => {
+            void refreshMonitoringState();
+          }}
+          onAlertRead={handleAlertRead}
+          onJumpToMonitor={(alert) => {
+            void handleJumpToMonitor(alert);
+          }}
+          onMonitorUpdated={handleMonitorUpdated}
         />
       ) : (
         <div className="flex h-screen w-screen flex-col overflow-hidden bg-stone-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
@@ -525,6 +615,16 @@ export function App() {
             projectCount={projects.length}
             onOpenProjects={handleOpenProjects}
             onLogout={handleLogout}
+            alerts={alerts}
+            loadingAlerts={loadingAlerts}
+            alertsError={alertsError}
+            onRefreshAlerts={() => {
+              void refreshMonitoringState();
+            }}
+            onAlertRead={handleAlertRead}
+            onJumpToMonitor={(alert) => {
+              void handleJumpToMonitor(alert);
+            }}
           />
 
           {errorMsg && (

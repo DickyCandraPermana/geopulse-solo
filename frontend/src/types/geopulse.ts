@@ -304,3 +304,124 @@ export interface ImportLocalPayload {
   items: ImportLocalItemPayload[];
   project_id?: string;
 }
+
+export type OverrideStatus = "closed" | "misclassified" | "verified";
+
+export interface MonitorCreatePayload {
+  h3_id: string;
+  category: CategoryType;
+  label: string;
+  lat?: number;
+  lon?: number;
+  radius_m?: number;
+  alert_enabled?: boolean;
+  min_share_drop_pct?: number;
+}
+
+export interface MonitorUpdatePayload {
+  label?: string;
+  radius_m?: number;
+  alert_enabled?: boolean;
+  min_share_drop_pct?: number;
+  is_active?: boolean;
+}
+
+export interface MonitorResponse {
+  id: string;
+  user_id: string;
+  project_location_id: string | null;
+  h3_id: string;
+  category: CategoryType;
+  label: string;
+  lat: number;
+  lon: number;
+  radius_m: number;
+  baseline_snapshot_id: string | null;
+  alert_enabled: boolean;
+  is_active: boolean;
+  min_share_drop_pct: number;
+  last_checked_snapshot_id: string | null;
+  created_at: string;
+}
+
+export interface PoiOverridePayload {
+  poi_id: string;
+  override_status: OverrideStatus;
+  note?: string;
+}
+
+export interface PoiOverrideResponse {
+  id: string;
+  monitored_location_id: string;
+  poi_id: string;
+  override_status: OverrideStatus;
+  note: string;
+  created_at: string;
+}
+
+export interface RadarPoiItem {
+  poi_id: string;
+  name: string;
+  role: "COMPETITOR" | "DEMAND";
+  sub_category: string;
+  lat: number;
+  lon: number;
+  distance_m: number;
+  source: string;
+  confidence: number;
+  override_status: OverrideStatus | null;
+}
+
+export interface SnapshotCellMetricItem {
+  snapshot_id: string;
+  h3_id: string;
+  category: CategoryType;
+  suitability_score: number;
+  cannibalization_risk: number;
+  post_entry_market_share: number;
+  net_feasibility: number;
+  target_count: number;
+  comp_count_1km_lto: number;
+  demand_pull_2km: number;
+  non_target_pois: number;
+  kos_dorm_count: number;
+  viirs_ntl: number;
+}
+
+export type MonitorRadarStatus = "waiting_next_snapshot" | "active";
+
+export interface MonitorRadarResponse {
+  monitor: MonitorResponse;
+  status: MonitorRadarStatus;
+  status_message: string;
+  latest_snapshot_id: string;
+  baseline_snapshot_id: string | null;
+  comparison_snapshot_id: string | null;
+  effective_market_share: number;
+  baseline_market_share_current_raw: number;
+  baseline_market_share: number | null;
+  share_delta_pct: number | null;
+  new_competitors_count: number;
+  lost_competitors_count: number;
+  new_pois: RadarPoiItem[];
+  closed_pois: RadarPoiItem[];
+  current_pois: RadarPoiItem[];
+  overrides: PoiOverrideResponse[];
+  history: SnapshotCellMetricItem[];
+}
+
+export interface RadarAlertResponse {
+  id: string;
+  monitored_location_id: string;
+  monitor_label: string;
+  from_snapshot_id: string;
+  to_snapshot_id: string;
+  new_competitors_count: number;
+  lost_competitors_count: number;
+  share_delta_pct: number;
+  payload: Record<string, unknown>;
+  read_at: string | null;
+  sent_email_at: string | null;
+  created_at: string;
+}
+

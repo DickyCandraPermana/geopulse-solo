@@ -17,9 +17,11 @@ import { searchLocations } from "../lib/api";
 import type {
   CategoryMetrics,
   CategoryType,
+  RadarAlertResponse,
   SearchResultItem,
   UserResponse,
 } from "../types/geopulse";
+import { AlertsBell } from "./AlertsBell";
 
 interface Props {
   categories: CategoryMetrics[];
@@ -35,6 +37,12 @@ interface Props {
   projectCount: number;
   onOpenProjects: () => void;
   onLogout: () => void;
+  alerts: RadarAlertResponse[];
+  loadingAlerts?: boolean;
+  alertsError?: string | null;
+  onRefreshAlerts?: () => void;
+  onAlertRead: (updated: RadarAlertResponse) => void;
+  onJumpToMonitor: (alert: RadarAlertResponse) => void;
 }
 
 const CATEGORY_ICONS: Record<CategoryType, typeof Coffee> = {
@@ -57,6 +65,12 @@ export function TopControlBar({
   projectCount,
   onOpenProjects,
   onLogout,
+  alerts,
+  loadingAlerts,
+  alertsError,
+  onRefreshAlerts,
+  onAlertRead,
+  onJumpToMonitor,
 }: Props) {
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<SearchResultItem[]>([]);
@@ -241,6 +255,17 @@ export function TopControlBar({
             </span>
           )}
         </button>
+
+        {user && (
+          <AlertsBell
+            alerts={alerts}
+            loading={loadingAlerts}
+            error={alertsError}
+            onRefresh={onRefreshAlerts}
+            onAlertRead={onAlertRead}
+            onJumpToMonitor={onJumpToMonitor}
+          />
+        )}
 
         {user && (
           <button
