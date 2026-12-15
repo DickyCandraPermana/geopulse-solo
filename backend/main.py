@@ -13,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 
 from backend.db import init_db
 from backend.routers import auth as auth_router
+from backend.routers import forecast as forecast_router
 from backend.routers import monitors as monitors_router
 from backend.routers import projects as projects_router
 from backend.schemas import (
@@ -144,6 +145,7 @@ def counterfactual(payload: CounterfactualRequest) -> CounterfactualResponse:
 
 
 app.include_router(auth_router.router)
+app.include_router(forecast_router.router)
 app.include_router(projects_router.router)
 app.include_router(monitors_router.router)
 

@@ -17,6 +17,10 @@ from backend.schemas import (
     CategoryType,
     CounterfactualCellSummary,
     CounterfactualResponse,
+    ForecastHistoryPoint,
+    ForecastHorizonPoint,
+    ForecastResponse,
+    ForecastValidationSummary,
     HexCellSummary,
     InspectResponse,
     ModelBenchmark,
@@ -112,6 +116,15 @@ def haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     dl = math.radians(lon2 - lon1)
     a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
     return 2.0 * r * math.asin(math.sqrt(min(1.0, max(0.0, a))))
+
+
+def _is_finite_number(value: object) -> bool:
+    if value is None:
+        return False
+    try:
+        return math.isfinite(float(value))
+    except (TypeError, ValueError):
+        return False
 
 
 def _format_feature_val(feat: str, val: float) -> str:
@@ -893,3 +906,221 @@ class SpatialService:
             "kos_dorm_count": int(row["kos_dorm_count"]),
             "viirs_ntl": float(row["viirs_ntl"]),
         }
+
+    def get_cell_forecast(
+        self,
+        h3_id: str,
+        category: CategoryType,
+    ) -> Optional[ForecastResponse]:
+        """Return cell historical snapshot trajectory and validated multi-horizon forecasts."""
+        with self._cursor() as cur:
+            tables = {r[0] for r in cur.execute("SHOW TABLES").fetchall()}
+            if "cell_predictions" not in tables:
+                return None
+
+            pred_cols = {r[0] for r in cur.execute("DESCRIBE cell_predictions").fetchall()}
+            select_pred = [
+                "target_count" if "target_count" in pred_cols else "0 AS target_count",
+                (
+                    "post_entry_market_share"
+                    if "post_entry_market_share" in pred_cols
+                    else "0.0 AS post_entry_market_share"
+                ),
+                "suitability_score" if "suitability_score" in pred_cols else "0.0 AS suitability_score",
+                "net_feasibility" if "net_feasibility" in pred_cols else "0.0 AS net_feasibility",
+            ]
+            pred_row = cur.execute(
+                f"""
+                SELECT {", ".join(select_pred)}
+                FROM cell_predictions
+                WHERE h3_id = ? AND category = ?
+                LIMIT 1
+                """,
+                [h3_id, category],
+            ).fetchone()
+            if pred_row is None:
+                return None
+
+            history: list[ForecastHistoryPoint] = []
+            if "cell_snapshots" in tables:
+                if "snapshots" in tables:
+                    hist_rows = cur.execute(
+                        """
+                        SELECT cs.snapshot_id,
+                               COALESCE(CAST(s.snapshot_date AS VARCHAR), CAST(cs.snapshot_id AS VARCHAR)) AS snapshot_date,
+                               cs.target_count,
+                               cs.post_entry_market_share,
+                               cs.suitability_score,
+                               cs.net_feasibility
+                        FROM cell_snapshots cs
+                        LEFT JOIN snapshots s ON s.snapshot_id = cs.snapshot_id
+                        WHERE cs.h3_id = ? AND cs.category = ?
+                        ORDER BY snapshot_date ASC, cs.snapshot_id ASC
+                        """,
+                        [h3_id, category],
+                    ).fetchall()
+                else:
+                    hist_rows = cur.execute(
+                        """
+                        SELECT snapshot_id,
+                               CAST(snapshot_id AS VARCHAR) AS snapshot_date,
+                               target_count,
+                               post_entry_market_share,
+                               suitability_score,
+                               net_feasibility
+                        FROM cell_snapshots
+                        WHERE h3_id = ? AND category = ?
+                        ORDER BY snapshot_date ASC, snapshot_id ASC
+                        """,
+                        [h3_id, category],
+                    ).fetchall()
+
+                history = [
+                    ForecastHistoryPoint(
+                        snapshot_id=str(r[0]),
+                        snapshot_date=str(r[1]),
+                        target_count=int(round(float(r[2] or 0))),
+                        post_entry_market_share=float(r[3] or 0.0),
+                        suitability_score=float(r[4] or 0.0),
+                        net_feasibility=float(r[5] or 0.0),
+                    )
+                    for r in hist_rows
+                ]
+
+            if not history:
+                v1_snap = self._synthesized_v1_snapshot(cur, tables)
+                history = [
+                    ForecastHistoryPoint(
+                        snapshot_id=v1_snap["snapshot_id"],
+                        snapshot_date=v1_snap["snapshot_date"],
+                        target_count=int(round(float(pred_row[0] or 0))),
+                        post_entry_market_share=float(pred_row[1] or 0.0),
+                        suitability_score=float(pred_row[2] or 0.0),
+                        net_feasibility=float(pred_row[3] or 0.0),
+                    )
+                ]
+
+            fc_rows: list[tuple] = []
+            if "cell_forecasts" in tables:
+                fc_rows = cur.execute(
+                    """
+                    SELECT horizon_months, metric_name, p10_value, p50_value, p90_value,
+                           model_name, backtest_smape, naive_smape, directional_accuracy,
+                           n_periods, is_validated, reason
+                    FROM cell_forecasts
+                    WHERE h3_id = ? AND category = ?
+                    ORDER BY horizon_months ASC, metric_name ASC
+                    """,
+                    [h3_id, category],
+                ).fetchall()
+
+        grouped: dict[int, dict[str, dict]] = {}
+        first_fc_reason = ""
+        for (
+            horizon_months,
+            metric_name,
+            p10_val,
+            p50_val,
+            p90_val,
+            model_name,
+            backtest_smape,
+            naive_smape,
+            directional_accuracy,
+            n_periods,
+            is_validated,
+            reason,
+        ) in fc_rows:
+            reason_txt = str(reason or "").strip()
+            if not first_fc_reason and reason_txt:
+                first_fc_reason = reason_txt
+            if horizon_months is None:
+                continue
+            h_key = int(horizon_months)
+            grouped.setdefault(h_key, {})[str(metric_name)] = {
+                "p10": p10_val,
+                "p50": p50_val,
+                "p90": p90_val,
+                "model_name": model_name,
+                "backtest_smape": backtest_smape,
+                "naive_smape": naive_smape,
+                "directional_accuracy": directional_accuracy,
+                "n_periods": n_periods,
+                "is_validated": is_validated,
+                "reason": reason_txt,
+            }
+
+        horizons: list[ForecastHorizonPoint] = []
+        validated_meta: Optional[dict] = None
+        for h_months in sorted(grouped):
+            metrics_map = grouped[h_months]
+            tc = metrics_map.get("target_count")
+            sh = metrics_map.get("post_entry_market_share")
+            if tc is None or sh is None:
+                continue
+            if not (bool(tc["is_validated"]) and bool(sh["is_validated"])):
+                continue
+            quantiles = (
+                tc["p10"],
+                tc["p50"],
+                tc["p90"],
+                sh["p10"],
+                sh["p50"],
+                sh["p90"],
+            )
+            if not all(_is_finite_number(q) for q in quantiles):
+                continue
+            val_metrics = (
+                tc["backtest_smape"],
+                tc["naive_smape"],
+                tc["directional_accuracy"],
+                tc["n_periods"],
+            )
+            if not all(_is_finite_number(v) for v in val_metrics):
+                continue
+
+            horizons.append(
+                ForecastHorizonPoint(
+                    horizon_months=h_months,
+                    target_count_p10=float(tc["p10"]),
+                    target_count_p50=float(tc["p50"]),
+                    target_count_p90=float(tc["p90"]),
+                    share_p10=float(sh["p10"]),
+                    share_p50=float(sh["p50"]),
+                    share_p90=float(sh["p90"]),
+                )
+            )
+            if validated_meta is None:
+                validated_meta = tc
+
+        if horizons and validated_meta is not None:
+            return ForecastResponse(
+                h3_id=h3_id,
+                category=category,
+                forecast_available=True,
+                reason=str(validated_meta["reason"] or ""),
+                history=history,
+                horizons=horizons,
+                validation=ForecastValidationSummary(
+                    model_name=str(validated_meta["model_name"] or "HistGBR-Panel-Quantile"),
+                    backtest_smape=float(validated_meta["backtest_smape"]),
+                    naive_smape=float(validated_meta["naive_smape"]),
+                    directional_accuracy=float(validated_meta["directional_accuracy"]),
+                    n_periods=int(validated_meta["n_periods"]),
+                    is_validated=True,
+                ),
+            )
+
+        fallback_reason = (
+            first_fc_reason
+            if first_fc_reason
+            else f"Data historis belum cukup untuk proyeksi tervalidasi (Tersedia {len(history)} dari minimal 6 periode)."
+        )
+        return ForecastResponse(
+            h3_id=h3_id,
+            category=category,
+            forecast_available=False,
+            reason=fallback_reason,
+            history=history,
+            horizons=[],
+            validation=None,
+        )

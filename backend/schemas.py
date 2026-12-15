@@ -631,3 +631,41 @@ class RadarAlertResponse(BaseModel):
     read_at: Optional[datetime] = None
     sent_email_at: Optional[datetime] = None
     created_at: datetime
+
+
+class ForecastHistoryPoint(BaseModel):
+    snapshot_id: str
+    snapshot_date: str
+    target_count: int
+    post_entry_market_share: float
+    suitability_score: float
+    net_feasibility: float
+
+
+class ForecastHorizonPoint(BaseModel):
+    horizon_months: int
+    target_count_p10: float
+    target_count_p50: float
+    target_count_p90: float
+    share_p10: float
+    share_p50: float
+    share_p90: float
+
+
+class ForecastValidationSummary(BaseModel):
+    model_name: str
+    backtest_smape: float
+    naive_smape: float
+    directional_accuracy: float
+    n_periods: int
+    is_validated: bool
+
+
+class ForecastResponse(BaseModel):
+    h3_id: str
+    category: CategoryType
+    forecast_available: bool
+    reason: str
+    history: list[ForecastHistoryPoint] = Field(default_factory=list)
+    horizons: list[ForecastHorizonPoint] = Field(default_factory=list)
+    validation: Optional[ForecastValidationSummary] = None
