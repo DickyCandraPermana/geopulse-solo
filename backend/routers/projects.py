@@ -1,8 +1,9 @@
-"""User-scoped survey project CRUD endpoints."""
+"""User-scoped survey project and candidate location CRUD endpoints."""
 
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy import select
@@ -12,17 +13,91 @@ from backend.auth import get_current_user
 from backend.db import get_db
 from backend.models import ProjectLocation, SurveyProject, User
 from backend.schemas import (
+    CategoryType,
+    ImportLocalRequest,
+    InspectResponse,
     ProjectCreate,
+    ProjectLocationCreate,
     ProjectLocationResponse,
+    ProjectLocationUpdate,
     ProjectResponse,
     ProjectUpdate,
 )
+from backend.services.spatial import SpatialService
+
+MAX_PROJECT_LOCATIONS = 20
 
 router = APIRouter(prefix="/api/v1/projects", tags=["projects"])
 
 
-def _serialize_location(location: ProjectLocation) -> ProjectLocationResponse:
+def _get_spatial_service() -> SpatialService:
+    """Return the shared SpatialService singleton without circular top-level imports."""
+    import backend.main as main_module
+
+    return main_module.service
+
+
+def compute_rent_benchmark(
+    asking_rent_idr_year: Optional[int],
+    area_sqm: Optional[float],
+    perwali_nsr_jt: Optional[float],
+) -> dict[str, Optional[int | float]]:
+    """Compute monthly rent, annual rent per m2, and ratio against Perwali NSR."""
+    monthly_rent_idr: Optional[int] = (
+        round(asking_rent_idr_year / 12) if asking_rent_idr_year is not None else None
+    )
+    rent_per_sqm_year: Optional[float] = (
+        round(asking_rent_idr_year / area_sqm, 2)
+        if asking_rent_idr_year is not None
+        and area_sqm is not None
+        and asking_rent_idr_year > 0
+        and area_sqm > 0
+        else None
+    )
+    rent_vs_nsr_ratio: Optional[float] = (
+        round(rent_per_sqm_year / (perwali_nsr_jt * 1_000_000), 2)
+        if rent_per_sqm_year is not None and perwali_nsr_jt is not None and perwali_nsr_jt > 0
+        else None
+    )
+    return {
+        "monthly_rent_idr": monthly_rent_idr,
+        "rent_per_sqm_year": rent_per_sqm_year,
+        "rent_vs_nsr_ratio": rent_vs_nsr_ratio,
+    }
+
+
+def _serialize_location(
+    location: ProjectLocation,
+    *,
+    category: Optional[CategoryType] = None,
+    spatial_service: Optional[SpatialService] = None,
+    inspected_cell: Optional[InspectResponse] = None,
+    nsr_cache: Optional[dict[tuple[str, str], Optional[float]]] = None,
+) -> ProjectLocationResponse:
     monitored = location.monitored_location
+    resolved_category = category or (
+        location.project.category if location.project is not None else None
+    )
+
+    perwali_nsr_jt: Optional[float] = None
+    if inspected_cell is not None:
+        perwali_nsr_jt = inspected_cell.perwali_nsr_jt
+    elif resolved_category is not None:
+        cache_key = (location.h3_id, resolved_category)
+        if nsr_cache is not None and cache_key in nsr_cache:
+            perwali_nsr_jt = nsr_cache[cache_key]
+        else:
+            svc = spatial_service or _get_spatial_service()
+            cell = svc.inspect_cell(location.h3_id, resolved_category)
+            perwali_nsr_jt = cell.perwali_nsr_jt if cell is not None else None
+            if nsr_cache is not None:
+                nsr_cache[cache_key] = perwali_nsr_jt
+
+    benchmark = compute_rent_benchmark(
+        location.asking_rent_idr_year,
+        location.area_sqm,
+        perwali_nsr_jt,
+    )
     return ProjectLocationResponse(
         id=location.id,
         project_id=location.project_id,
@@ -38,15 +113,34 @@ def _serialize_location(location: ProjectLocation) -> ProjectLocationResponse:
         opened_at=location.opened_at,
         is_monitored=monitored is not None,
         monitored_location_id=monitored.id if monitored is not None else None,
+        perwali_nsr_jt=perwali_nsr_jt,
+        monthly_rent_idr=benchmark["monthly_rent_idr"],
+        rent_per_sqm_year=benchmark["rent_per_sqm_year"],
+        rent_vs_nsr_ratio=benchmark["rent_vs_nsr_ratio"],
         created_at=location.created_at,
         updated_at=location.updated_at,
     )
 
 
-def _serialize_project(project: SurveyProject, *, include_locations: bool = True) -> ProjectResponse:
+def _serialize_project(
+    project: SurveyProject,
+    *,
+    include_locations: bool = True,
+    spatial_service: Optional[SpatialService] = None,
+) -> ProjectResponse:
     if include_locations:
         ordered_locations = sorted(project.locations, key=lambda loc: loc.created_at)
-        serialized_locations = [_serialize_location(loc) for loc in ordered_locations]
+        nsr_cache: dict[tuple[str, str], Optional[float]] = {}
+        svc = spatial_service or _get_spatial_service()
+        serialized_locations = [
+            _serialize_location(
+                loc,
+                category=project.category,
+                spatial_service=svc,
+                nsr_cache=nsr_cache,
+            )
+            for loc in ordered_locations
+        ]
     else:
         serialized_locations = []
     return ProjectResponse(
@@ -76,10 +170,25 @@ def _get_user_project_or_404(db: Session, project_id: str, user_id: str) -> Surv
     return project
 
 
+def _get_project_location_or_404(db: Session, project_id: str, loc_id: str) -> ProjectLocation:
+    location = db.scalar(
+        select(ProjectLocation)
+        .options(selectinload(ProjectLocation.monitored_location))
+        .where(ProjectLocation.id == loc_id, ProjectLocation.project_id == project_id)
+    )
+    if location is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Lokasi kandidat tidak ditemukan.",
+        )
+    return location
+
+
 @router.get("", response_model=list[ProjectResponse])
 def list_projects(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    spatial_service: SpatialService = Depends(_get_spatial_service),
 ) -> list[ProjectResponse]:
     """List all survey projects owned by the authenticated user."""
     projects = db.scalars(
@@ -88,7 +197,7 @@ def list_projects(
         .where(SurveyProject.user_id == current_user.id)
         .order_by(SurveyProject.updated_at.desc(), SurveyProject.created_at.desc())
     ).all()
-    return [_serialize_project(project) for project in projects]
+    return [_serialize_project(project, spatial_service=spatial_service) for project in projects]
 
 
 @router.post("", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
@@ -110,15 +219,90 @@ def create_project(
     return _serialize_project(project, include_locations=False)
 
 
+@router.post("/import-local", response_model=ProjectResponse, status_code=status.HTTP_200_OK)
+def import_local_candidates(
+    payload: ImportLocalRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    spatial_service: SpatialService = Depends(_get_spatial_service),
+) -> ProjectResponse:
+    """Idempotently import saved localStorage comparison cells into a user survey project."""
+    created_new = False
+    if payload.project_id:
+        project = _get_user_project_or_404(db, payload.project_id, current_user.id)
+        if project.category != payload.category:
+            raise HTTPException(
+                status_code=422,
+                detail="Kategori proyek tujuan tidak sesuai dengan kategori impor.",
+            )
+    else:
+        project = db.scalar(
+            select(SurveyProject)
+            .options(selectinload(SurveyProject.locations).selectinload(ProjectLocation.monitored_location))
+            .where(
+                SurveyProject.user_id == current_user.id,
+                SurveyProject.category == payload.category,
+            )
+            .order_by(SurveyProject.created_at.asc())
+        )
+        if project is None:
+            project = SurveyProject(
+                user_id=current_user.id,
+                name="Survei Awal (Impor)",
+                category=payload.category,
+                notes="",
+            )
+            db.add(project)
+            db.flush()
+            created_new = True
+
+    existing_h3_ids = set() if created_new else {loc.h3_id for loc in project.locations}
+    current_count = 0 if created_new else len(project.locations)
+    changed = False
+
+    for item in payload.items:
+        h3_id = item.h3_id
+        if h3_id in existing_h3_ids:
+            continue
+        if current_count >= MAX_PROJECT_LOCATIONS:
+            break
+        cell = spatial_service.inspect_cell(h3_id, project.category)
+        if cell is None:
+            continue
+        label = (item.label or "").strip() or cell.zone_name or h3_id
+        db.add(
+            ProjectLocation(
+                project_id=project.id,
+                h3_id=h3_id,
+                label=label[:255],
+                lat=cell.lat,
+                lon=cell.lon,
+                status="incaran",
+            )
+        )
+        existing_h3_ids.add(h3_id)
+        current_count += 1
+        changed = True
+
+    if changed or created_new:
+        if changed and not created_new:
+            project.updated_at = datetime.now(timezone.utc)
+        db.commit()
+        project = _get_user_project_or_404(db, project.id, current_user.id)
+
+    return _serialize_project(project, spatial_service=spatial_service)
+
+
 @router.get("/{project_id}", response_model=ProjectResponse)
 def get_project(
     project_id: str,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    spatial_service: SpatialService = Depends(_get_spatial_service),
 ) -> ProjectResponse:
     """Return a single survey project owned by the authenticated user."""
     project = _get_user_project_or_404(db, project_id, current_user.id)
-    return _serialize_project(project)
+    return _serialize_project(project, spatial_service=spatial_service)
 
 
 @router.patch("/{project_id}", response_model=ProjectResponse)
@@ -127,6 +311,7 @@ def update_project(
     payload: ProjectUpdate,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    spatial_service: SpatialService = Depends(_get_spatial_service),
 ) -> ProjectResponse:
     """Update fields on a survey project owned by the authenticated user."""
     project = _get_user_project_or_404(db, project_id, current_user.id)
@@ -137,7 +322,7 @@ def update_project(
         project.updated_at = datetime.now(timezone.utc)
         db.commit()
         project = _get_user_project_or_404(db, project_id, current_user.id)
-    return _serialize_project(project)
+    return _serialize_project(project, spatial_service=spatial_service)
 
 
 @router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -149,5 +334,95 @@ def delete_project(
     """Delete a survey project owned by the authenticated user."""
     project = _get_user_project_or_404(db, project_id, current_user.id)
     db.delete(project)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/{project_id}/locations", response_model=ProjectLocationResponse, status_code=status.HTTP_201_CREATED)
+def add_project_location(
+    project_id: str,
+    payload: ProjectLocationCreate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    spatial_service: SpatialService = Depends(_get_spatial_service),
+) -> ProjectLocationResponse:
+    """Add a spatially validated candidate location to a user-owned survey project."""
+    project = _get_user_project_or_404(db, project_id, current_user.id)
+    if len(project.locations) >= MAX_PROJECT_LOCATIONS:
+        raise HTTPException(
+            status_code=422,
+            detail="Maksimal 20 lokasi kandidat per proyek.",
+        )
+
+    cell = spatial_service.inspect_cell(payload.h3_id, project.category)
+    if cell is None:
+        raise HTTPException(
+            status_code=422,
+            detail="Kode sel H3 tidak valid atau berada di luar cakupan Surakarta.",
+        )
+
+    location = ProjectLocation(
+        project_id=project.id,
+        h3_id=payload.h3_id,
+        label=payload.label,
+        lat=payload.lat if payload.lat is not None else cell.lat,
+        lon=payload.lon if payload.lon is not None else cell.lon,
+        status=payload.status,
+        asking_rent_idr_year=payload.asking_rent_idr_year,
+        area_sqm=payload.area_sqm,
+        field_notes=payload.field_notes,
+    )
+    db.add(location)
+    project.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    location = _get_project_location_or_404(db, project.id, location.id)
+    return _serialize_location(
+        location,
+        category=project.category,
+        spatial_service=spatial_service,
+        inspected_cell=cell,
+    )
+
+
+@router.patch("/{project_id}/locations/{loc_id}", response_model=ProjectLocationResponse)
+def update_project_location(
+    project_id: str,
+    loc_id: str,
+    payload: ProjectLocationUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    spatial_service: SpatialService = Depends(_get_spatial_service),
+) -> ProjectLocationResponse:
+    """Update fields on a candidate location inside a user-owned survey project."""
+    project = _get_user_project_or_404(db, project_id, current_user.id)
+    location = _get_project_location_or_404(db, project.id, loc_id)
+    updates = payload.model_dump(exclude_unset=True)
+    if updates:
+        now = datetime.now(timezone.utc)
+        for field, value in updates.items():
+            setattr(location, field, value)
+        location.updated_at = now
+        project.updated_at = now
+        db.commit()
+        location = _get_project_location_or_404(db, project.id, loc_id)
+    return _serialize_location(
+        location,
+        category=project.category,
+        spatial_service=spatial_service,
+    )
+
+
+@router.delete("/{project_id}/locations/{loc_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_project_location(
+    project_id: str,
+    loc_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Response:
+    """Delete a candidate location from a user-owned survey project."""
+    project = _get_user_project_or_404(db, project_id, current_user.id)
+    location = _get_project_location_or_404(db, project.id, loc_id)
+    db.delete(location)
+    project.updated_at = datetime.now(timezone.utc)
     db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)

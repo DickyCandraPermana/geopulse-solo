@@ -274,23 +274,124 @@ class LogoutResponse(BaseModel):
 LocationStatus = Literal["incaran", "survei", "negosiasi", "ditolak", "sudah_buka"]
 
 
-def _normalize_project_name(value: Any) -> Any:
+def _require_non_empty_text(value: Any, *, empty_msg: str, blank_msg: str) -> Any:
     if value is None:
-        raise ValueError("Nama proyek tidak boleh kosong.")
+        raise ValueError(empty_msg)
     if isinstance(value, str):
         cleaned = value.strip()
         if not cleaned:
-            raise ValueError("Nama proyek wajib diisi.")
+            raise ValueError(blank_msg)
         return cleaned
     return value
 
 
-def _normalize_project_notes(value: Any) -> Any:
+def _clean_non_null_text(value: Any, *, empty_msg: str) -> Any:
     if value is None:
-        raise ValueError("Catatan proyek tidak boleh kosong.")
+        raise ValueError(empty_msg)
     if isinstance(value, str):
         return value.strip()
     return value
+
+
+def _normalize_project_name(value: Any) -> Any:
+    return _require_non_empty_text(
+        value,
+        empty_msg="Nama proyek tidak boleh kosong.",
+        blank_msg="Nama proyek wajib diisi.",
+    )
+
+
+def _normalize_project_notes(value: Any) -> Any:
+    return _clean_non_null_text(value, empty_msg="Catatan proyek tidak boleh kosong.")
+
+
+def _normalize_location_label(value: Any) -> Any:
+    return _require_non_empty_text(
+        value,
+        empty_msg="Label lokasi tidak boleh kosong.",
+        blank_msg="Label lokasi wajib diisi.",
+    )
+
+
+def _normalize_h3_id(value: Any) -> Any:
+    return _require_non_empty_text(
+        value,
+        empty_msg="Kode sel H3 tidak boleh kosong.",
+        blank_msg="Kode sel H3 wajib diisi.",
+    )
+
+
+def _normalize_field_notes(value: Any) -> Any:
+    return _clean_non_null_text(value, empty_msg="Catatan lapangan tidak boleh kosong.")
+
+
+class ProjectLocationCreate(BaseModel):
+    h3_id: str = Field(min_length=1, max_length=32)
+    label: str = Field(min_length=1, max_length=255)
+    lat: Optional[float] = Field(default=None, ge=-90.0, le=90.0)
+    lon: Optional[float] = Field(default=None, ge=-180.0, le=180.0)
+    status: LocationStatus = "incaran"
+    asking_rent_idr_year: Optional[int] = Field(default=None, ge=0)
+    area_sqm: Optional[float] = Field(default=None, gt=0.0)
+    field_notes: str = Field(default="", max_length=5000)
+
+    _clean_h3_id = field_validator("h3_id", mode="before")(_normalize_h3_id)
+    _strip_label = field_validator("label", mode="before")(_normalize_location_label)
+    _clean_notes = field_validator("field_notes", mode="before")(_normalize_field_notes)
+
+    @field_validator("status", mode="before")
+    @classmethod
+    def _reject_null_status(cls, value: Any) -> Any:
+        if value is None:
+            raise ValueError("Status lokasi tidak boleh kosong.")
+        return value
+
+
+class ProjectLocationUpdate(BaseModel):
+    label: Optional[str] = Field(default=None, min_length=1, max_length=255)
+    lat: Optional[float] = Field(default=None, ge=-90.0, le=90.0)
+    lon: Optional[float] = Field(default=None, ge=-180.0, le=180.0)
+    status: Optional[LocationStatus] = None
+    asking_rent_idr_year: Optional[int] = Field(default=None, ge=0)
+    area_sqm: Optional[float] = Field(default=None, gt=0.0)
+    field_notes: Optional[str] = Field(default=None, max_length=5000)
+
+    _strip_label = field_validator("label", mode="before")(_normalize_location_label)
+    _clean_notes = field_validator("field_notes", mode="before")(_normalize_field_notes)
+
+    @field_validator("status", mode="before")
+    @classmethod
+    def _reject_null_status(cls, value: Any) -> Any:
+        if value is None:
+            raise ValueError("Status lokasi tidak boleh kosong.")
+        return value
+
+    @field_validator("lat", "lon", mode="before")
+    @classmethod
+    def _reject_null_coords(cls, value: Any) -> Any:
+        if value is None:
+            raise ValueError("Koordinat lokasi tidak boleh kosong.")
+        return value
+
+
+class ImportLocalItem(BaseModel):
+    h3_id: str = Field(min_length=1, max_length=32)
+    label: Optional[str] = Field(default=None, max_length=255)
+
+    _clean_h3_id = field_validator("h3_id", mode="before")(_normalize_h3_id)
+
+    @field_validator("label", mode="before")
+    @classmethod
+    def _clean_optional_label(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return value.strip()
+        return value
+
+
+class ImportLocalRequest(BaseModel):
+    category: CategoryType
+    items: list[ImportLocalItem] = Field(default_factory=list, max_length=200)
+    project_id: Optional[str] = None
 
 
 class ProjectLocationResponse(BaseModel):
@@ -310,6 +411,10 @@ class ProjectLocationResponse(BaseModel):
     opened_at: Optional[datetime] = None
     is_monitored: bool = False
     monitored_location_id: Optional[str] = None
+    perwali_nsr_jt: Optional[float] = None
+    monthly_rent_idr: Optional[int] = None
+    rent_per_sqm_year: Optional[float] = None
+    rent_vs_nsr_ratio: Optional[float] = None
     created_at: datetime
     updated_at: datetime
 

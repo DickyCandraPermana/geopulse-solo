@@ -164,3 +164,149 @@ def test_project_response_exposes_locations_and_monitoring_flags(auth_client_pai
     assert by_id[loc_unmonitored.id]["monitored_location_id"] is None
     assert by_id[loc_monitored.id]["is_monitored"] is True
     assert by_id[loc_monitored.id]["monitored_location_id"] == monitored.id
+
+
+def test_candidate_validation_rent_benchmark_20_cap_and_idempotent_import(auth_client_pair):
+    client_a, _ = auth_client_pair
+    valid_h3 = client_a.get("/api/v1/hexgrid?category=coffee_shop").json()["cells"][0]["h3_id"]
+    pid = client_a.post("/api/v1/projects", json={"name": "Survei Solo", "category": "coffee_shop"}).json()["id"]
+
+    # Invalid H3 rejected
+    bad_h3 = client_a.post(f"/api/v1/projects/{pid}/locations", json={"h3_id": "89invalid", "label": "Fiktif"})
+    assert bad_h3.status_code == 422
+
+    # Valid add with rent calibration
+    ok = client_a.post(
+        f"/api/v1/projects/{pid}/locations",
+        json={
+            "h3_id": valid_h3,
+            "label": "Ruko A",
+            "asking_rent_idr_year": 48_000_000,
+            "area_sqm": 60.0,
+        },
+    )
+    assert ok.status_code == 201
+    assert ok.json()["monthly_rent_idr"] == 4_000_000
+    assert ok.json()["perwali_nsr_jt"] > 0
+
+    # Idempotent localStorage import
+    for _ in range(2):
+        imp = client_a.post(
+            "/api/v1/projects/import-local",
+            json={
+                "category": "coffee_shop",
+                "items": [{"h3_id": valid_h3, "label": "Eks Compare"}],
+            },
+        )
+        assert imp.status_code == 200
+    locs = client_a.get(f"/api/v1/projects/{pid}").json()["locations"]
+    assert sum(1 for x in locs if x["h3_id"] == valid_h3) == 1
+
+
+def test_candidate_20_limit_enforced(auth_client_pair):
+    client_a, _ = auth_client_pair
+    cells = client_a.get("/api/v1/hexgrid?category=coffee_shop").json()["cells"][:21]
+    pid = client_a.post("/api/v1/projects", json={"name": "Penuh", "category": "coffee_shop"}).json()["id"]
+    for idx, cell in enumerate(cells[:20]):
+        assert (
+            client_a.post(
+                f"/api/v1/projects/{pid}/locations",
+                json={"h3_id": cell["h3_id"], "label": f"K-{idx}"},
+            ).status_code
+            == 201
+        )
+    over = client_a.post(
+        f"/api/v1/projects/{pid}/locations",
+        json={"h3_id": cells[20]["h3_id"], "label": "K-20"},
+    ).status_code
+    assert over == 422
+
+
+def test_candidate_location_patch_delete_scoping_and_rent_math(app_client, auth_client_pair):
+    client_a, client_b = auth_client_pair
+    cells = client_a.get("/api/v1/hexgrid?category=laundry").json()["cells"][:3]
+    cell_0, cell_1, cell_2 = cells[0], cells[1], cells[2]
+
+    # Unauthenticated access rejected
+    assert (
+        app_client.post(
+            "/api/v1/projects/import-local",
+            json={"category": "laundry", "items": [{"h3_id": cell_0["h3_id"]}]},
+        ).status_code
+        == 401
+    )
+    assert (
+        app_client.post(
+            "/api/v1/projects/any-id/locations",
+            json={"h3_id": cell_0["h3_id"], "label": "Anon"},
+        ).status_code
+        == 401
+    )
+    assert app_client.patch("/api/v1/projects/any-id/locations/any-loc", json={"label": "Anon"}).status_code == 401
+    assert app_client.delete("/api/v1/projects/any-id/locations/any-loc").status_code == 401
+
+    # Import into auto-created "Survei Awal (Impor)" when no project exists for category
+    imp = client_a.post(
+        "/api/v1/projects/import-local",
+        json={
+            "category": "laundry",
+            "items": [
+                {"h3_id": "89invalid", "label": "Abaikan"},
+                {"h3_id": cell_0["h3_id"], "label": "Cabang Impor 1"},
+                {"h3_id": cell_0["h3_id"], "label": "Duplikat Dalam Payload"},
+                {"h3_id": cell_1["h3_id"]},
+            ],
+        },
+    )
+    assert imp.status_code == 200
+    imp_body = imp.json()
+    assert imp_body["name"] == "Survei Awal (Impor)"
+    assert imp_body["location_count"] == 2
+    pid = imp_body["id"]
+    loc_0 = imp_body["locations"][0]
+    assert loc_0["lat"] == cell_0["lat"]
+    assert loc_0["lon"] == cell_0["lon"]
+    assert loc_0["monthly_rent_idr"] is None
+    assert loc_0["rent_per_sqm_year"] is None
+    assert loc_0["rent_vs_nsr_ratio"] is None
+
+    # Cross-user isolation on locations
+    assert (
+        client_b.post(
+            f"/api/v1/projects/{pid}/locations",
+            json={"h3_id": cell_2["h3_id"], "label": "Susup"},
+        ).status_code
+        == 404
+    )
+    assert client_b.patch(f"/api/v1/projects/{pid}/locations/{loc_0['id']}", json={"label": "Hack"}).status_code == 404
+    assert client_b.delete(f"/api/v1/projects/{pid}/locations/{loc_0['id']}").status_code == 404
+
+    # PATCH updates rent calibration, status, notes, and label
+    patched = client_a.patch(
+        f"/api/v1/projects/{pid}/locations/{loc_0['id']}",
+        json={
+            "label": "Ruko Mojosongo",
+            "status": "negosiasi",
+            "asking_rent_idr_year": 60_000_000,
+            "area_sqm": 50.0,
+            "field_notes": "Dekat halte BST",
+        },
+    )
+    assert patched.status_code == 200
+    patched_body = patched.json()
+    assert patched_body["label"] == "Ruko Mojosongo"
+    assert patched_body["status"] == "negosiasi"
+    assert patched_body["monthly_rent_idr"] == 5_000_000
+    assert patched_body["rent_per_sqm_year"] == 1_200_000.0
+    expected_ratio = round(1_200_000.0 / (patched_body["perwali_nsr_jt"] * 1_000_000), 2)
+    assert patched_body["rent_vs_nsr_ratio"] == expected_ratio
+    assert patched_body["field_notes"] == "Dekat halte BST"
+
+    # Invalid null label rejected with 422
+    assert client_a.patch(f"/api/v1/projects/{pid}/locations/{loc_0['id']}", json={"label": None}).status_code == 422
+
+    # DELETE removes location and missing location returns 404
+    deleted = client_a.delete(f"/api/v1/projects/{pid}/locations/{loc_0['id']}")
+    assert deleted.status_code == 204
+    assert client_a.delete(f"/api/v1/projects/{pid}/locations/{loc_0['id']}").status_code == 404
+    assert client_a.get(f"/api/v1/projects/{pid}").json()["location_count"] == 1
