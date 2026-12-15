@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from backend.auth import get_current_user
 from backend.db import get_db
-from backend.models import ProjectLocation, SurveyProject, User
+from backend.models import MonitoredLocation, ProjectLocation, SurveyProject, User
 from backend.schemas import (
     CategoryType,
     ImportLocalRequest,
@@ -112,8 +112,8 @@ def _serialize_location(
         field_notes=location.field_notes,
         baseline_snapshot_id=location.baseline_snapshot_id,
         opened_at=location.opened_at,
-        is_monitored=monitored is not None,
-        monitored_location_id=monitored.id if monitored is not None else None,
+        is_monitored=bool(monitored and monitored.is_active),
+        monitored_location_id=monitored.id if (monitored and monitored.is_active) else None,
         perwali_nsr_jt=benchmark["perwali_nsr_jt"],
         monthly_rent_idr=benchmark["monthly_rent_idr"],
         rent_per_sqm_year=benchmark["rent_per_sqm_year"],
@@ -155,6 +155,67 @@ def _serialize_project(
         created_at=project.created_at,
         updated_at=project.updated_at,
     )
+
+
+def _resolve_baseline_snapshot_id(spatial_service: SpatialService, category: str) -> str:
+    """Resolve active DuckDB snapshot timestamp for category, falling back to UTC date."""
+    try:
+        for metric in spatial_service.get_categories_metrics():
+            if metric.category == category and metric.updated_at:
+                cleaned = str(metric.updated_at).strip()
+                if cleaned:
+                    return cleaned
+    except Exception:
+        pass
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def _sync_monitored_location(
+    db: Session,
+    project: SurveyProject,
+    location: ProjectLocation,
+    user_id: str,
+    *,
+    spatial_service: Optional[SpatialService] = None,
+) -> None:
+    """Keep the linked MonitoredLocation synchronized with ProjectLocation status."""
+    existing = db.scalar(
+        select(MonitoredLocation).where(MonitoredLocation.project_location_id == location.id)
+    )
+    if location.status == "sudah_buka":
+        now = datetime.now(timezone.utc)
+        if location.opened_at is None:
+            location.opened_at = now
+        if location.baseline_snapshot_id is None:
+            svc = spatial_service or _get_spatial_service()
+            location.baseline_snapshot_id = _resolve_baseline_snapshot_id(svc, project.category)
+
+        if existing is not None:
+            existing.category = project.category
+            existing.label = location.label
+            existing.lat = location.lat
+            existing.lon = location.lon
+            existing.is_active = True
+            existing.alert_enabled = True
+            if existing.baseline_snapshot_id is None:
+                existing.baseline_snapshot_id = location.baseline_snapshot_id
+        else:
+            db.add(
+                MonitoredLocation(
+                    user_id=user_id,
+                    project_location_id=location.id,
+                    h3_id=location.h3_id,
+                    category=project.category,
+                    label=location.label,
+                    lat=location.lat,
+                    lon=location.lon,
+                    baseline_snapshot_id=location.baseline_snapshot_id,
+                    alert_enabled=True,
+                    is_active=True,
+                )
+            )
+    elif existing is not None:
+        existing.is_active = False
 
 
 def _get_user_project_or_404(db: Session, project_id: str, user_id: str) -> SurveyProject:
@@ -374,8 +435,18 @@ def add_project_location(
         field_notes=payload.field_notes,
     )
     db.add(location)
+    db.flush()
+    if location.status == "sudah_buka":
+        _sync_monitored_location(
+            db,
+            project,
+            location,
+            current_user.id,
+            spatial_service=spatial_service,
+        )
     project.updated_at = datetime.now(timezone.utc)
     db.commit()
+    db.expire_all()
     location = _get_project_location_or_404(db, project.id, location.id)
     return _serialize_location(
         location,
@@ -402,9 +473,17 @@ def update_project_location(
         now = datetime.now(timezone.utc)
         for field, value in updates.items():
             setattr(location, field, value)
+        _sync_monitored_location(
+            db,
+            project,
+            location,
+            current_user.id,
+            spatial_service=spatial_service,
+        )
         location.updated_at = now
         project.updated_at = now
         db.commit()
+        db.expire_all()
         location = _get_project_location_or_404(db, project.id, loc_id)
     return _serialize_location(
         location,

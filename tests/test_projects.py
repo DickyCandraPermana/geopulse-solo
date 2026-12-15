@@ -338,3 +338,127 @@ def test_compute_rent_benchmark_returns_all_four_keys():
         "perwali_nsr_jt": None,
         "rent_vs_nsr_ratio": None,
     }
+
+
+def test_status_sudah_buka_toggles_monitor_idempotently(auth_client_pair, db_session):
+    client_a, _ = auth_client_pair
+    h3_id = client_a.get("/api/v1/hexgrid?category=coffee_shop").json()["cells"][0]["h3_id"]
+    pid = client_a.post("/api/v1/projects", json={"name": "Kopi", "category": "coffee_shop"}).json()["id"]
+    loc_id = client_a.post(
+        f"/api/v1/projects/{pid}/locations",
+        json={"h3_id": h3_id, "label": "Cabang 1"},
+    ).json()["id"]
+
+    opened = client_a.patch(f"/api/v1/projects/{pid}/locations/{loc_id}", json={"status": "sudah_buka"})
+    assert opened.status_code == 200
+    opened_body = opened.json()
+    assert opened_body["is_monitored"] is True
+    mon_id = opened_body["monitored_location_id"]
+    assert mon_id is not None
+    assert opened_body["opened_at"] is not None
+    assert opened_body["baseline_snapshot_id"] is not None
+
+    # Repeat patch keeps same monitor record (no duplicate) and updates synced fields
+    opened_again = client_a.patch(
+        f"/api/v1/projects/{pid}/locations/{loc_id}",
+        json={"status": "sudah_buka", "label": "Cabang 1 Utama", "lat": -7.565, "lon": 110.825},
+    )
+    assert opened_again.status_code == 200
+    assert opened_again.json()["is_monitored"] is True
+    assert opened_again.json()["monitored_location_id"] == mon_id
+    assert opened_again.json()["opened_at"] == opened_body["opened_at"]
+    assert opened_again.json()["baseline_snapshot_id"] == opened_body["baseline_snapshot_id"]
+
+    mon_rows = db_session.scalars(
+        select(MonitoredLocation).where(MonitoredLocation.project_location_id == loc_id)
+    ).all()
+    assert len(mon_rows) == 1
+    assert mon_rows[0].is_active is True
+    assert mon_rows[0].alert_enabled is True
+    assert mon_rows[0].label == "Cabang 1 Utama"
+    assert mon_rows[0].lat == -7.565
+    assert mon_rows[0].lon == 110.825
+
+    # Reverting status deactivates monitor cleanly without deleting history
+    reverted = client_a.patch(f"/api/v1/projects/{pid}/locations/{loc_id}", json={"status": "ditolak"})
+    assert reverted.status_code == 200
+    assert reverted.json()["is_monitored"] is False
+    assert reverted.json()["monitored_location_id"] is None
+
+    project_detail = client_a.get(f"/api/v1/projects/{pid}")
+    assert project_detail.status_code == 200
+    assert project_detail.json()["locations"][0]["is_monitored"] is False
+    assert project_detail.json()["locations"][0]["monitored_location_id"] is None
+
+    db_session.expire_all()
+    mon_rows_after_revert = db_session.scalars(
+        select(MonitoredLocation).where(MonitoredLocation.project_location_id == loc_id)
+    ).all()
+    assert len(mon_rows_after_revert) == 1
+    assert mon_rows_after_revert[0].id == mon_id
+    assert mon_rows_after_revert[0].is_active is False
+
+    # Re-opening reactivates the same monitor row without creating a duplicate
+    reopened = client_a.patch(f"/api/v1/projects/{pid}/locations/{loc_id}", json={"status": "sudah_buka"})
+    assert reopened.status_code == 200
+    assert reopened.json()["is_monitored"] is True
+    assert reopened.json()["monitored_location_id"] == mon_id
+
+    db_session.expire_all()
+    mon_rows_reopened = db_session.scalars(
+        select(MonitoredLocation).where(MonitoredLocation.project_location_id == loc_id)
+    ).all()
+    assert len(mon_rows_reopened) == 1
+    assert mon_rows_reopened[0].is_active is True
+
+
+def test_create_location_directly_with_sudah_buka_auto_monitors(auth_client_pair, db_session):
+    client_a, _ = auth_client_pair
+    h3_id = client_a.get("/api/v1/hexgrid?category=laundry").json()["cells"][0]["h3_id"]
+    pid = client_a.post("/api/v1/projects", json={"name": "Laundry Ekspres", "category": "laundry"}).json()["id"]
+
+    created = client_a.post(
+        f"/api/v1/projects/{pid}/locations",
+        json={"h3_id": h3_id, "label": "Gerai Langsung Buka", "status": "sudah_buka"},
+    )
+    assert created.status_code == 201
+    body = created.json()
+    loc_id = body["id"]
+    assert body["status"] == "sudah_buka"
+    assert body["is_monitored"] is True
+    assert body["monitored_location_id"] is not None
+    assert body["opened_at"] is not None
+    assert body["baseline_snapshot_id"] is not None
+
+    mon_rows = db_session.scalars(
+        select(MonitoredLocation).where(MonitoredLocation.project_location_id == loc_id)
+    ).all()
+    assert len(mon_rows) == 1
+    assert mon_rows[0].id == body["monitored_location_id"]
+    assert mon_rows[0].category == "laundry"
+    assert mon_rows[0].is_active is True
+    assert mon_rows[0].alert_enabled is True
+    assert mon_rows[0].baseline_snapshot_id == body["baseline_snapshot_id"]
+
+
+def test_resolve_baseline_snapshot_id_falls_back_to_utc_date():
+    import re
+    from types import SimpleNamespace
+
+    from backend.routers.projects import _resolve_baseline_snapshot_id
+
+    class _StubSpatial:
+        def __init__(self, metrics):
+            self._metrics = metrics
+
+        def get_categories_metrics(self):
+            return self._metrics
+
+    matched = _resolve_baseline_snapshot_id(
+        _StubSpatial([SimpleNamespace(category="coffee_shop", updated_at="2026-12-01T00:00:00Z")]),
+        "coffee_shop",
+    )
+    assert matched == "2026-12-01T00:00:00Z"
+
+    fallback = _resolve_baseline_snapshot_id(_StubSpatial([]), "coffee_shop")
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", fallback)
