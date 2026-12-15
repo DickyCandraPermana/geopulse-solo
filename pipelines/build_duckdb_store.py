@@ -12,6 +12,7 @@ with nested inner spatial tuning, exact Out-Of-Fold TreeSHAP, Residual Moran's I
 
 from __future__ import annotations
 
+import argparse
 import gzip
 import io
 import json
@@ -2076,7 +2077,244 @@ def compute_category_predictions(
     return core, metrics, benchmarks
 
 
-def main() -> None:
+def _prepare_cell_snapshots_df(snapshot_id: str, cells_df: pd.DataFrame) -> pd.DataFrame:
+    cols = [
+        "snapshot_id",
+        "h3_id",
+        "category",
+        "suitability_score",
+        "cannibalization_risk",
+        "post_entry_market_share",
+        "net_feasibility",
+        "target_count",
+        "comp_count_1km_lto",
+        "demand_pull_2km",
+        "non_target_pois",
+        "kos_dorm_count",
+        "viirs_ntl",
+    ]
+    if cells_df is None or len(cells_df) == 0:
+        return pd.DataFrame(columns=cols)
+
+    df = cells_df.copy()
+    df["snapshot_id"] = str(snapshot_id)
+    df["h3_id"] = df["h3_id"].fillna("").astype(str) if "h3_id" in df.columns else ""
+    df["category"] = df["category"].fillna("coffee_shop").astype(str) if "category" in df.columns else "coffee_shop"
+
+    if "viirs_ntl" not in df.columns:
+        if "viirs_ntl_2025" in df.columns:
+            df["viirs_ntl"] = df["viirs_ntl_2025"]
+        else:
+            df["viirs_ntl"] = 0.0
+
+    for fcol in (
+        "suitability_score",
+        "cannibalization_risk",
+        "post_entry_market_share",
+        "net_feasibility",
+        "demand_pull_2km",
+        "viirs_ntl",
+    ):
+        if fcol not in df.columns:
+            df[fcol] = 0.0
+        df[fcol] = pd.to_numeric(df[fcol], errors="coerce").fillna(0.0).astype(float)
+
+    for icol in ("target_count", "comp_count_1km_lto", "non_target_pois", "kos_dorm_count"):
+        if icol not in df.columns:
+            df[icol] = 0
+        df[icol] = pd.to_numeric(df[icol], errors="coerce").fillna(0).astype(int)
+
+    return df[cols]
+
+
+def _prepare_poi_snapshots_df(snapshot_id: str, pois_df: pd.DataFrame) -> pd.DataFrame:
+    cols = [
+        "snapshot_id",
+        "poi_id",
+        "h3_id",
+        "name",
+        "basic_category",
+        "taxonomy_primary",
+        "category_tags",
+        "demand_group",
+        "confidence",
+        "lat",
+        "lon",
+        "source",
+    ]
+    if pois_df is None or len(pois_df) == 0:
+        return pd.DataFrame(columns=cols)
+
+    df = pois_df.copy()
+    df["snapshot_id"] = str(snapshot_id)
+
+    if "poi_id" not in df.columns:
+        if "id" in df.columns:
+            df["poi_id"] = df["id"]
+        else:
+            df["poi_id"] = [f"poi_{i}" for i in range(len(df))]
+    df["poi_id"] = df["poi_id"].fillna("").astype(str)
+
+    for fcol, default in (("confidence", 0.5), ("lat", 0.0), ("lon", 0.0)):
+        if fcol not in df.columns:
+            df[fcol] = default
+        df[fcol] = pd.to_numeric(df[fcol], errors="coerce").fillna(default).astype(float)
+
+    if "h3_id" not in df.columns:
+        df["h3_id"] = [
+            h3.latlng_to_cell(float(la), float(lo), H3_RES)
+            for la, lo in zip(df["lat"], df["lon"])
+        ]
+
+    for scol in ("h3_id", "name", "basic_category", "taxonomy_primary", "category_tags", "demand_group", "source"):
+        if scol not in df.columns:
+            df[scol] = ""
+        df[scol] = df[scol].fillna("").astype(str)
+
+    return df[cols]
+
+
+def write_snapshot_history_tables(
+    con: duckdb.DuckDBPyConnection,
+    snapshot_id: str,
+    snapshot_date: str,
+    cells_df: pd.DataFrame,
+    pois_df: pd.DataFrame,
+    *,
+    overture_release: str = OVERTURE_RELEASE,
+    fsq_release: str = FSQ_HF_RELEASE,
+    osm_cutoff_date: str = "",
+) -> None:
+    """Create historical snapshot tables if absent and idempotently persist one snapshot."""
+    con.execute(
+        """
+        CREATE TABLE IF NOT EXISTS snapshots (
+            snapshot_id VARCHAR PRIMARY KEY,
+            snapshot_date VARCHAR,
+            overture_release VARCHAR,
+            fsq_release VARCHAR,
+            osm_cutoff_date VARCHAR,
+            created_at VARCHAR
+        )
+        """
+    )
+    con.execute(
+        """
+        CREATE TABLE IF NOT EXISTS cell_snapshots (
+            snapshot_id VARCHAR,
+            h3_id VARCHAR,
+            category VARCHAR,
+            suitability_score DOUBLE,
+            cannibalization_risk DOUBLE,
+            post_entry_market_share DOUBLE,
+            net_feasibility DOUBLE,
+            target_count INTEGER,
+            comp_count_1km_lto INTEGER,
+            demand_pull_2km DOUBLE,
+            non_target_pois INTEGER,
+            kos_dorm_count INTEGER,
+            viirs_ntl DOUBLE,
+            PRIMARY KEY (snapshot_id, h3_id, category)
+        )
+        """
+    )
+    con.execute(
+        """
+        CREATE TABLE IF NOT EXISTS poi_snapshots (
+            snapshot_id VARCHAR,
+            poi_id VARCHAR,
+            h3_id VARCHAR,
+            name VARCHAR,
+            basic_category VARCHAR,
+            taxonomy_primary VARCHAR,
+            category_tags VARCHAR,
+            demand_group VARCHAR,
+            confidence DOUBLE,
+            lat DOUBLE,
+            lon DOUBLE,
+            source VARCHAR,
+            PRIMARY KEY (snapshot_id, poi_id)
+        )
+        """
+    )
+
+    cell_snap_df = _prepare_cell_snapshots_df(snapshot_id, cells_df)
+    poi_snap_df = _prepare_poi_snapshots_df(snapshot_id, pois_df)
+    created_at = datetime.now(timezone.utc).isoformat()
+
+    con.execute("DELETE FROM cell_snapshots WHERE snapshot_id = ?", [snapshot_id])
+    con.execute("DELETE FROM poi_snapshots WHERE snapshot_id = ?", [snapshot_id])
+    con.execute("DELETE FROM snapshots WHERE snapshot_id = ?", [snapshot_id])
+
+    con.execute(
+        """
+        INSERT INTO snapshots (snapshot_id, snapshot_date, overture_release, fsq_release, osm_cutoff_date, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        [snapshot_id, snapshot_date, overture_release, fsq_release, osm_cutoff_date, created_at],
+    )
+
+    if len(cell_snap_df) > 0:
+        con.register("_snap_cells_df", cell_snap_df)
+        try:
+            con.execute(
+                """
+                INSERT INTO cell_snapshots (
+                    snapshot_id, h3_id, category, suitability_score, cannibalization_risk,
+                    post_entry_market_share, net_feasibility, target_count, comp_count_1km_lto,
+                    demand_pull_2km, non_target_pois, kos_dorm_count, viirs_ntl
+                )
+                SELECT
+                    snapshot_id, h3_id, category, suitability_score, cannibalization_risk,
+                    post_entry_market_share, net_feasibility, target_count, comp_count_1km_lto,
+                    demand_pull_2km, non_target_pois, kos_dorm_count, viirs_ntl
+                FROM _snap_cells_df
+                """
+            )
+        finally:
+            con.unregister("_snap_cells_df")
+
+    if len(poi_snap_df) > 0:
+        con.register("_snap_pois_df", poi_snap_df)
+        try:
+            con.execute(
+                """
+                INSERT INTO poi_snapshots (
+                    snapshot_id, poi_id, h3_id, name, basic_category, taxonomy_primary,
+                    category_tags, demand_group, confidence, lat, lon, source
+                )
+                SELECT
+                    snapshot_id, poi_id, h3_id, name, basic_category, taxonomy_primary,
+                    category_tags, demand_group, confidence, lat, lon, source
+                FROM _snap_pois_df
+                """
+            )
+        finally:
+            con.unregister("_snap_pois_df")
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Build GeoPulse Surakarta DuckDB feature store.")
+    parser.add_argument(
+        "--append-snapshot",
+        action="store_true",
+        help="Preserve existing snapshot history tables, replace active v1 tables, and append/overwrite current snapshot.",
+    )
+    parser.add_argument(
+        "--snapshot-id",
+        type=str,
+        default=None,
+        help="Snapshot identifier (defaults to UTC YYYY-MM-DD).",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = parse_args(argv)
+    today_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    snapshot_id = (args.snapshot_id or today_utc).strip() or today_utc
+    snapshot_date = snapshot_id[:10] if re.match(r"^\d{4}-\d{2}-\d{2}", snapshot_id) else today_utc
+
     PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
     df_places_ovt, df_roads, df_buildings, boundary_fc = fetch_or_load_raw()
     cells, df_places_tagged = build_base_cells(df_places_ovt, df_roads, df_buildings, boundary_fc)
@@ -2182,7 +2420,7 @@ def main() -> None:
         ]
     )
 
-    if DB_PATH.exists():
+    if not args.append_snapshot and DB_PATH.exists():
         DB_PATH.unlink()
 
     roads_cache = RAW_DIR / "surakarta_official_roads.parquet"
@@ -2200,13 +2438,24 @@ def main() -> None:
     con.register("boundary_df", df_boundary)
     con.register("official_roads_df", df_official_roads)
 
-    con.execute("CREATE TABLE h3_cells AS SELECT * FROM h3_cells_df")
-    con.execute("CREATE TABLE poi_entities AS SELECT * FROM poi_df")
-    con.execute("CREATE TABLE cell_predictions AS SELECT * FROM preds_df")
-    con.execute("CREATE TABLE model_metrics AS SELECT * FROM metrics_df")
-    con.execute("CREATE TABLE model_benchmarks AS SELECT * FROM benchmarks_df")
-    con.execute("CREATE TABLE admin_boundary AS SELECT * FROM boundary_df")
-    con.execute("CREATE TABLE official_roads AS SELECT * FROM official_roads_df")
+    con.execute("CREATE OR REPLACE TABLE h3_cells AS SELECT * FROM h3_cells_df")
+    con.execute("CREATE OR REPLACE TABLE poi_entities AS SELECT * FROM poi_df")
+    con.execute("CREATE OR REPLACE TABLE cell_predictions AS SELECT * FROM preds_df")
+    con.execute("CREATE OR REPLACE TABLE model_metrics AS SELECT * FROM metrics_df")
+    con.execute("CREATE OR REPLACE TABLE model_benchmarks AS SELECT * FROM benchmarks_df")
+    con.execute("CREATE OR REPLACE TABLE admin_boundary AS SELECT * FROM boundary_df")
+    con.execute("CREATE OR REPLACE TABLE official_roads AS SELECT * FROM official_roads_df")
+
+    write_snapshot_history_tables(
+        con,
+        snapshot_id=snapshot_id,
+        snapshot_date=snapshot_date,
+        cells_df=all_preds,
+        pois_df=poi_tbl,
+        overture_release=OVERTURE_RELEASE,
+        fsq_release=FSQ_HF_RELEASE,
+        osm_cutoff_date=snapshot_date,
+    )
     con.close()
 
     size_mb = DB_PATH.stat().st_size / (1024 * 1024)

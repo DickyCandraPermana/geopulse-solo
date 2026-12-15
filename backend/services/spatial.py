@@ -688,3 +688,205 @@ class SpatialService:
             is_already_optimal=is_already_optimal,
             top_shap_deltas=top_deltas,
         )
+
+    def _synthesized_v1_snapshot(self, cur: duckdb.DuckDBPyConnection, tables: set[str]) -> dict[str, str]:
+        overture_release = ""
+        created_at = ""
+        snapshot_id = "2026-11-18"
+        if "model_metrics" in tables:
+            row = cur.execute("SELECT overture_release, updated_at FROM model_metrics LIMIT 1").fetchone()
+            if row:
+                overture_release = str(row[0] or "")
+                created_at = str(row[1] or "")
+                if len(created_at) >= 10:
+                    snapshot_id = created_at[:10]
+        return {
+            "snapshot_id": snapshot_id,
+            "snapshot_date": snapshot_id,
+            "overture_release": overture_release,
+            "fsq_release": "",
+            "osm_cutoff_date": "",
+            "created_at": created_at,
+        }
+
+    def list_snapshots(self) -> list[dict[str, str]]:
+        with self._cursor() as cur:
+            tables = {r[0] for r in cur.execute("SHOW TABLES").fetchall()}
+            if "snapshots" in tables:
+                rows = cur.execute(
+                    """
+                    SELECT snapshot_id, snapshot_date, overture_release, fsq_release, osm_cutoff_date, created_at
+                    FROM snapshots
+                    ORDER BY snapshot_date ASC, snapshot_id ASC
+                    """
+                ).fetchall()
+                if rows:
+                    return [
+                        {
+                            "snapshot_id": str(r[0]),
+                            "snapshot_date": str(r[1]),
+                            "overture_release": str(r[2] or ""),
+                            "fsq_release": str(r[3] or ""),
+                            "osm_cutoff_date": str(r[4] or ""),
+                            "created_at": str(r[5] or ""),
+                        }
+                        for r in rows
+                    ]
+            return [self._synthesized_v1_snapshot(cur, tables)]
+
+    def get_latest_snapshot_id(self) -> str:
+        snaps = self.list_snapshots()
+        return snaps[-1]["snapshot_id"] if snaps else "2026-11-18"
+
+    def _should_use_snapshot_table(
+        self,
+        cur: duckdb.DuckDBPyConnection,
+        tables: set[str],
+        snapshot_table: str,
+        snapshot_id: str,
+    ) -> bool:
+        if snapshot_table not in tables:
+            return False
+        if "snapshots" not in tables or cur.execute("SELECT COUNT(*) FROM snapshots").fetchone()[0] == 0:
+            v1_snap_id = self._synthesized_v1_snapshot(cur, tables)["snapshot_id"]
+            if snapshot_id == v1_snap_id:
+                return False
+        return True
+
+    def get_snapshot_pois(
+        self,
+        snapshot_id: str,
+        category: CategoryType,
+        lat: float,
+        lon: float,
+        radius_m: float = 1000.0,
+    ) -> list[dict]:
+        center_h3 = h3.latlng_to_cell(float(lat), float(lon), 9)
+        max_ring = max(1, int(math.ceil(max(0.0, float(radius_m)) / 250.0)) + 1)
+        disk_cells = list(h3.grid_disk(center_h3, max_ring))
+        placeholders = ",".join(["?"] * len(disk_cells))
+
+        with self._cursor() as cur:
+            tables = {r[0] for r in cur.execute("SHOW TABLES").fetchall()}
+            use_poi_snapshots = self._should_use_snapshot_table(cur, tables, "poi_snapshots", snapshot_id)
+
+            if use_poi_snapshots:
+                rows = cur.execute(
+                    f"""
+                    SELECT poi_id, name, basic_category, taxonomy_primary, category_tags,
+                           demand_group, confidence, lat, lon, source
+                    FROM poi_snapshots
+                    WHERE snapshot_id = ? AND h3_id IN ({placeholders})
+                    """,
+                    [snapshot_id, *disk_cells],
+                ).fetchall()
+            elif "poi_entities" in tables:
+                rows = cur.execute(
+                    f"""
+                    SELECT poi_id, name, basic_category, taxonomy_primary, category_tags,
+                           demand_group, confidence, lat, lon, source
+                    FROM poi_entities
+                    WHERE h3_id IN ({placeholders})
+                    """,
+                    disk_cells,
+                ).fetchall()
+            else:
+                rows = []
+
+        results: list[dict] = []
+        for poi_id, name, basic_cat, tax_prim, cat_tags, demand_grp, conf, plat, plo, src in rows:
+            plat_f = float(plat)
+            plon_f = float(plo)
+            dist = haversine_m(float(lat), float(lon), plat_f, plon_f)
+            if dist > radius_m:
+                continue
+            tags = [t.strip() for t in str(cat_tags or "").split(",") if t.strip()]
+            role = "COMPETITOR" if category in tags else "DEMAND"
+            results.append(
+                {
+                    "poi_id": str(poi_id),
+                    "name": str(name or ""),
+                    "role": role,
+                    "sub_category": str(tax_prim or basic_cat or demand_grp or ""),
+                    "lat": plat_f,
+                    "lon": plon_f,
+                    "distance_m": round(dist, 1),
+                    "source": str(src or ""),
+                    "confidence": round(float(conf or 0.0), 2),
+                }
+            )
+        results.sort(key=lambda item: item["distance_m"])
+        return results
+
+    def get_snapshot_cell_metrics(
+        self,
+        snapshot_id: str,
+        h3_id: str,
+        category: CategoryType,
+    ) -> Optional[dict]:
+        with self._cursor() as cur:
+            tables = {r[0] for r in cur.execute("SHOW TABLES").fetchall()}
+            use_cell_snapshots = self._should_use_snapshot_table(cur, tables, "cell_snapshots", snapshot_id)
+
+            if use_cell_snapshots:
+                rel = cur.execute(
+                    """
+                    SELECT snapshot_id, h3_id, category, suitability_score, cannibalization_risk,
+                           post_entry_market_share, net_feasibility, target_count, comp_count_1km_lto,
+                           demand_pull_2km, non_target_pois, kos_dorm_count, viirs_ntl
+                    FROM cell_snapshots
+                    WHERE snapshot_id = ? AND h3_id = ? AND category = ?
+                    """,
+                    [snapshot_id, h3_id, category],
+                )
+            elif "cell_predictions" in tables:
+                if "h3_cells" in tables:
+                    rel = cur.execute(
+                        """
+                        SELECT ? AS snapshot_id, p.h3_id, p.category, p.suitability_score,
+                               p.cannibalization_risk, p.post_entry_market_share, p.net_feasibility,
+                               p.target_count, p.comp_count_1km_lto, p.demand_pull_2km,
+                               p.non_target_pois, p.kos_dorm_count,
+                               COALESCE(c.viirs_ntl_2025, 0.0) AS viirs_ntl
+                        FROM cell_predictions p
+                        LEFT JOIN h3_cells c ON c.h3_id = p.h3_id
+                        WHERE p.h3_id = ? AND p.category = ?
+                        """,
+                        [snapshot_id, h3_id, category],
+                    )
+                else:
+                    rel = cur.execute(
+                        """
+                        SELECT ? AS snapshot_id, h3_id, category, suitability_score,
+                               cannibalization_risk, post_entry_market_share, net_feasibility,
+                               target_count, comp_count_1km_lto, demand_pull_2km,
+                               non_target_pois, kos_dorm_count, 0.0 AS viirs_ntl
+                        FROM cell_predictions
+                        WHERE h3_id = ? AND category = ?
+                        """,
+                        [snapshot_id, h3_id, category],
+                    )
+            else:
+                return None
+
+            cols = [desc[0] for desc in rel.description]
+            row_tuple = rel.fetchone()
+            if not row_tuple:
+                return None
+
+        row = dict(zip(cols, row_tuple))
+        return {
+            "snapshot_id": str(row["snapshot_id"]),
+            "h3_id": str(row["h3_id"]),
+            "category": str(row["category"]),
+            "suitability_score": float(row["suitability_score"]),
+            "cannibalization_risk": float(row["cannibalization_risk"]),
+            "post_entry_market_share": float(row["post_entry_market_share"]),
+            "net_feasibility": float(row["net_feasibility"]),
+            "target_count": int(row["target_count"]),
+            "comp_count_1km_lto": int(row["comp_count_1km_lto"]),
+            "demand_pull_2km": float(row["demand_pull_2km"]),
+            "non_target_pois": int(row["non_target_pois"]),
+            "kos_dorm_count": int(row["kos_dorm_count"]),
+            "viirs_ntl": float(row["viirs_ntl"]),
+        }
