@@ -462,3 +462,98 @@ def test_resolve_baseline_snapshot_id_falls_back_to_utc_date():
 
     fallback = _resolve_baseline_snapshot_id(_StubSpatial([]), "coffee_shop")
     assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", fallback)
+
+
+def test_resolve_baseline_snapshot_id_logs_warning_on_error(caplog):
+    import logging
+    import re
+
+    from backend.routers.projects import _resolve_baseline_snapshot_id
+
+    class _FailingSpatial:
+        def get_categories_metrics(self):
+            raise RuntimeError("duckdb unavailable")
+
+    with caplog.at_level(logging.WARNING, logger="backend.routers.projects"):
+        fallback = _resolve_baseline_snapshot_id(_FailingSpatial(), "coffee_shop")
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", fallback)
+    assert any("Failed to resolve baseline snapshot timestamp" in rec.message for rec in caplog.records)
+
+
+def test_patch_sudah_buka_preserves_alert_enabled_false_and_reenables_on_reactivation(auth_client_pair, db_session):
+    client_a, _ = auth_client_pair
+    h3_id = client_a.get("/api/v1/hexgrid?category=coffee_shop").json()["cells"][0]["h3_id"]
+    pid = client_a.post("/api/v1/projects", json={"name": "Kopi Alert", "category": "coffee_shop"}).json()["id"]
+    loc_id = client_a.post(
+        f"/api/v1/projects/{pid}/locations",
+        json={"h3_id": h3_id, "label": "Cabang Alert", "status": "sudah_buka"},
+    ).json()["id"]
+
+    mon = db_session.scalar(
+        select(MonitoredLocation).where(MonitoredLocation.project_location_id == loc_id)
+    )
+    assert mon is not None
+    assert mon.alert_enabled is True
+    mon.alert_enabled = False
+    db_session.commit()
+
+    # Editing fields while already active must preserve alert_enabled=False
+    patched = client_a.patch(
+        f"/api/v1/projects/{pid}/locations/{loc_id}",
+        json={"label": "Cabang Alert Diedit", "asking_rent_idr_year": 50_000_000, "field_notes": "Sudah nego"},
+    )
+    assert patched.status_code == 200
+    assert patched.json()["is_monitored"] is True
+
+    db_session.expire_all()
+    mon_after_edit = db_session.scalar(
+        select(MonitoredLocation).where(MonitoredLocation.project_location_id == loc_id)
+    )
+    assert mon_after_edit.is_active is True
+    assert mon_after_edit.alert_enabled is False
+
+    # Deactivate and then reactivate -> alert_enabled resets to True
+    assert client_a.patch(f"/api/v1/projects/{pid}/locations/{loc_id}", json={"status": "ditolak"}).status_code == 200
+    assert client_a.patch(f"/api/v1/projects/{pid}/locations/{loc_id}", json={"status": "sudah_buka"}).status_code == 200
+
+    db_session.expire_all()
+    mon_after_reopen = db_session.scalar(
+        select(MonitoredLocation).where(MonitoredLocation.project_location_id == loc_id)
+    )
+    assert mon_after_reopen.is_active is True
+    assert mon_after_reopen.alert_enabled is True
+
+
+def test_update_project_rejects_category_change_when_locations_exist(auth_client_pair):
+    client_a, _ = auth_client_pair
+    h3_id = client_a.get("/api/v1/hexgrid?category=coffee_shop").json()["cells"][0]["h3_id"]
+    pid = client_a.post("/api/v1/projects", json={"name": "Proyek Kunci Kategori", "category": "coffee_shop"}).json()["id"]
+
+    # Category can be changed while project has zero locations
+    empty_patch = client_a.patch(f"/api/v1/projects/{pid}", json={"category": "laundry"})
+    assert empty_patch.status_code == 200
+    assert empty_patch.json()["category"] == "laundry"
+
+    # Restore to coffee_shop and add a location
+    assert client_a.patch(f"/api/v1/projects/{pid}", json={"category": "coffee_shop"}).status_code == 200
+    assert (
+        client_a.post(
+            f"/api/v1/projects/{pid}/locations",
+            json={"h3_id": h3_id, "label": "Titik A"},
+        ).status_code
+        == 201
+    )
+
+    # Changing category after a location exists must return 422
+    rejected = client_a.patch(f"/api/v1/projects/{pid}", json={"category": "minimarket"})
+    assert rejected.status_code == 422
+    assert "tidak dapat diubah" in rejected.json()["detail"].lower()
+
+    # Sending unchanged category alongside name/notes remains allowed
+    same_cat_ok = client_a.patch(
+        f"/api/v1/projects/{pid}",
+        json={"name": "Proyek Tetap Kopi", "category": "coffee_shop", "notes": "Catatan baru"},
+    )
+    assert same_cat_ok.status_code == 200
+    assert same_cat_ok.json()["category"] == "coffee_shop"
+    assert same_cat_ok.json()["name"] == "Proyek Tetap Kopi"

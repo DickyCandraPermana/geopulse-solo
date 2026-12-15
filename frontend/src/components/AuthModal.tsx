@@ -96,7 +96,7 @@ export function AuthModal({
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [open, onClose]);
 
-  // Initialize official Google Sign-In button only when VITE_GOOGLE_CLIENT_ID is set
+  // Initialize official Google Sign-In button only when Google Client ID is set
   useEffect(() => {
     if (!open || !GOOGLE_CLIENT_ID) return;
     let cancelled = false;
@@ -187,7 +187,7 @@ export function AuthModal({
     setErrorMsg(null);
     setMagicSentMsg(null);
     try {
-      const res = await requestMagicLink(email, fullName);
+      const res = await requestMagicLink(email);
       setMagicSentMsg(res.message);
       setShowTokenEntry(true);
     } catch (err) {
@@ -332,25 +332,6 @@ export function AuthModal({
                   </div>
                 </div>
 
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                    Nama Lengkap (opsional untuk akun baru)
-                  </label>
-                  <div className="relative">
-                    <User
-                      className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
-                      aria-hidden="true"
-                    />
-                    <input
-                      type="text"
-                      value={fullName}
-                      onChange={(e) => setFullName(e.target.value)}
-                      placeholder="Budi Santoso"
-                      className="min-h-[42px] w-full rounded-xl border border-slate-200 bg-stone-50/80 pl-9 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:bg-white focus:outline-hidden dark:border-slate-700 dark:bg-slate-900 dark:text-white dark:focus:border-teal-400"
-                    />
-                  </div>
-                </div>
-
                 <button
                   type="submit"
                   disabled={submitting}
@@ -462,7 +443,11 @@ export function AuthModal({
                     minLength={mode === "register" ? 8 : 1}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Minimal 8 karakter"
+                    placeholder={
+                      mode === "register"
+                        ? "Minimal 8 karakter"
+                        : "Masukkan kata sandi"
+                    }
                     className="min-h-[42px] w-full rounded-xl border border-slate-200 bg-stone-50/80 pl-9 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:bg-white focus:outline-hidden dark:border-slate-700 dark:bg-slate-900 dark:text-white dark:focus:border-teal-400"
                   />
                 </div>
@@ -487,7 +472,7 @@ export function AuthModal({
 
             {GOOGLE_CLIENT_ID ? (
               <div ref={googleBtnRef} className="flex justify-center min-h-[40px]" />
-            ) : (
+            ) : import.meta.env.DEV ? (
               <div className="space-y-2">
                 <button
                   type="button"
@@ -506,8 +491,7 @@ export function AuthModal({
                     className="rounded-xl border border-slate-200 bg-stone-50/80 p-3 space-y-2 dark:border-slate-800 dark:bg-slate-900/70"
                   >
                     <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
-                      `VITE_GOOGLE_CLIENT_ID` belum diatur di lingkungan ini. Tempel Google ID
-                      Token untuk verifikasi langsung melalui server.
+                      Mode pengembangan lokal: tempel Google ID Token untuk verifikasi langsung melalui server.
                     </p>
                     <input
                       type="text"
@@ -526,6 +510,10 @@ export function AuthModal({
                   </form>
                 )}
               </div>
+            ) : (
+              <p className="rounded-xl border border-slate-200 bg-stone-50/80 px-3 py-2.5 text-center text-[11px] text-slate-500 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-400">
+                Masuk dengan Google belum diaktifkan pada server ini.
+              </p>
             )}
           </div>
         </div>

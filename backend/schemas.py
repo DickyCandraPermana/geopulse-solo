@@ -251,7 +251,6 @@ class LoginRequest(BaseModel):
 
 class MagicLinkRequest(BaseModel):
     email: NormalizedEmail
-    full_name: str = Field(default="", max_length=200)
 
 
 class MagicLinkRequestResponse(BaseModel):

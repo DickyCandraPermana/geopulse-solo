@@ -159,14 +159,12 @@ export async function loginEmail(
 }
 
 export function requestMagicLink(
-  email: string,
-  fullName = ""
+  email: string
 ): Promise<MagicLinkRequestResponse> {
   return requestAuthJson<MagicLinkRequestResponse>("/api/v1/auth/magic-link", {
     method: "POST",
     body: JSON.stringify({
       email: email.trim(),
-      full_name: fullName.trim(),
     }),
   });
 }

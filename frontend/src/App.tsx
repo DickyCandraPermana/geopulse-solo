@@ -390,11 +390,11 @@ export function App() {
 
   const handleAuthenticated = useCallback(
     async (authedUser: UserResponse) => {
+      const pending = pendingAuthActionRef.current;
+      pendingAuthActionRef.current = null;
       setUser(authedUser);
       setInitialMagicToken(null);
       const list = await refreshProjectsList();
-      const pending = pendingAuthActionRef.current;
-      pendingAuthActionRef.current = null;
       if (pending?.type === "open_projects") {
         navigateToProjects();
       } else if (pending?.type === "save_project") {
@@ -403,6 +403,11 @@ export function App() {
     },
     [refreshProjectsList, navigateToProjects, performSaveToProject]
   );
+
+  const handleCloseAuthModal = useCallback(() => {
+    pendingAuthActionRef.current = null;
+    setShowAuthModal(false);
+  }, []);
 
   const handleLogout = useCallback(async () => {
     await logoutSession();
@@ -491,7 +496,7 @@ export function App() {
             await refreshProjectsList();
           }}
           localCompareItems={savedLocations}
-          onClearLocalCompare={() => setSavedLocations([])}
+          onClearLocalCompare={(remaining) => setSavedLocations(remaining ?? [])}
           onOpenAuth={() => {
             setAuthContextMsg(null);
             setShowAuthModal(true);
@@ -607,10 +612,7 @@ export function App() {
 
       <AuthModal
         open={showAuthModal}
-        onClose={() => {
-          pendingAuthActionRef.current = null;
-          setShowAuthModal(false);
-        }}
+        onClose={handleCloseAuthModal}
         onAuthenticated={handleAuthenticated}
         contextMessage={authContextMsg}
         initialMagicToken={initialMagicToken}

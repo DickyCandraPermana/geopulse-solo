@@ -9,6 +9,7 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.testclient import TestClient
 import httpx
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from backend.auth import get_current_user, get_optional_user, hash_token
 from backend.db import get_db
@@ -304,3 +305,123 @@ def test_magic_link_email_transport_errors_return_502_503_and_rollback(app_clien
             assert db.scalar(select(MagicLinkToken).where(MagicLinkToken.email == addr)) is None
     finally:
         db_gen.close()
+
+
+def test_magic_link_commits_token_before_email_io_and_stays_compatible(app_client, monkeypatch):
+    seen_committed = {}
+
+    def _inspect_committed_during_send(email: str, token: str) -> None:
+        db_gen = app_client.app.dependency_overrides[get_db]()
+        other_db = next(db_gen)
+        try:
+            row = other_db.scalar(select(MagicLinkToken).where(MagicLinkToken.email == email))
+            seen_committed["present"] = row is not None and row.token_hash == hash_token(token)
+        finally:
+            db_gen.close()
+
+    monkeypatch.setattr("backend.routers.auth.send_magic_link_email", _inspect_committed_during_send)
+
+    # Backward-compatible with callers still passing optional full_name
+    resp = app_client.post(
+        "/api/v1/auth/magic-link",
+        json={"email": "committed-early@solo.id", "full_name": "Budi Lama"},
+    )
+    assert resp.status_code == 202
+    assert seen_committed["present"] is True
+
+
+def test_google_oauth_malformed_upstream_payload_returns_502(app_client, monkeypatch):
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "lokapas-client-id.apps.googleusercontent.com")
+
+    class _BadJsonResp:
+        status_code = 200
+
+        def json(self):
+            raise ValueError("Expecting value")
+
+    monkeypatch.setattr("backend.routers.auth.httpx.get", lambda *args, **kwargs: _BadJsonResp())
+    non_json = app_client.post("/api/v1/auth/google", json={"id_token": "valid-length-token"})
+    assert non_json.status_code == 502
+
+    class _ListJsonResp:
+        status_code = 200
+
+        def json(self):
+            return ["not-a-dict"]
+
+    monkeypatch.setattr("backend.routers.auth.httpx.get", lambda *args, **kwargs: _ListJsonResp())
+    non_dict = app_client.post("/api/v1/auth/google", json={"id_token": "valid-length-token"})
+    assert non_dict.status_code == 502
+
+
+def test_auth_concurrent_integrity_error_recovery(app_client, monkeypatch):
+    orig_scalar = Session.scalar
+
+    def _skip_user_lookups(skip_count: int):
+        state = {"remaining": skip_count}
+
+        def _wrapper(self, statement, *args, **kwargs):
+            if "FROM users" in str(statement) and state["remaining"] > 0:
+                state["remaining"] -= 1
+                return None
+            return orig_scalar(self, statement, *args, **kwargs)
+
+        return _wrapper
+
+    # 1. Register race -> IntegrityError rolls back and returns 409
+    assert (
+        app_client.post(
+            "/api/v1/auth/register",
+            json={"email": "race-reg@solo.id", "password": "password-aman-123", "full_name": "Satu"},
+        ).status_code
+        == 201
+    )
+    monkeypatch.setattr(Session, "scalar", _skip_user_lookups(1))
+    race_reg = app_client.post(
+        "/api/v1/auth/register",
+        json={"email": "race-reg@solo.id", "password": "password-aman-123", "full_name": "Dua"},
+    )
+    assert race_reg.status_code == 409
+    monkeypatch.setattr(Session, "scalar", orig_scalar)
+
+    # 2. Google OAuth race -> IntegrityError rolls back, re-fetches user, and returns 200
+    monkeypatch.setattr(
+        "backend.routers.auth.verify_google_id_token",
+        lambda _tok: {
+            "sub": "google-sub-race",
+            "email": "race-reg@solo.id",
+            "name": "Satu Google",
+            "email_verified": "true",
+        },
+    )
+    monkeypatch.setattr(Session, "scalar", _skip_user_lookups(2))
+    race_google = app_client.post("/api/v1/auth/google", json={"id_token": "fake-google-id-token"})
+    assert race_google.status_code == 200
+    assert race_google.json()["user"]["email"] == "race-reg@solo.id"
+    monkeypatch.setattr(Session, "scalar", orig_scalar)
+
+    # 3. Magic-link verify race -> IntegrityError rolls back, re-fetches user, re-consumes token -> 200 once
+    captured = {}
+    monkeypatch.setattr(
+        "backend.routers.auth.send_magic_link_email",
+        lambda email, token: captured.update(email=email, token=token),
+    )
+    assert app_client.post("/api/v1/auth/magic-link", json={"email": "race-magic@solo.id"}).status_code == 202
+
+    db_gen = app_client.app.dependency_overrides[get_db]()
+    db = next(db_gen)
+    try:
+        db.add(User(email="race-magic@solo.id", full_name="Concurrent User", auth_provider="email"))
+        db.commit()
+    finally:
+        db_gen.close()
+
+    monkeypatch.setattr(Session, "scalar", _skip_user_lookups(1))
+    race_magic = app_client.post("/api/v1/auth/magic-link/verify", json={"token": captured["token"]})
+    assert race_magic.status_code == 200
+    assert race_magic.json()["user"]["email"] == "race-magic@solo.id"
+    assert race_magic.json()["user"]["full_name"] == "Concurrent User"
+    monkeypatch.setattr(Session, "scalar", orig_scalar)
+
+    # Token must remain consumed after IntegrityError recovery
+    assert app_client.post("/api/v1/auth/magic-link/verify", json={"token": captured["token"]}).status_code == 400

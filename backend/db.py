@@ -31,7 +31,7 @@ def create_engine_for_url(url: str) -> Engine:
         _ensure_sqlite_parent_dir(url)
         db_engine = create_engine(
             url,
-            connect_args={"check_same_thread": False},
+            connect_args={"check_same_thread": False, "timeout": 10},
             future=True,
         )
 
@@ -40,6 +40,7 @@ def create_engine_for_url(url: str) -> Engine:
             cursor = dbapi_connection.cursor()
             cursor.execute("PRAGMA journal_mode=WAL;")
             cursor.execute("PRAGMA foreign_keys=ON;")
+            cursor.execute("PRAGMA busy_timeout=5000;")
             cursor.close()
 
         return db_engine
@@ -55,7 +56,20 @@ SessionLocal = sessionmaker(
     autocommit=False,
     expire_on_commit=False,
 )
+_RUNTIME_ENGINE_CACHE: dict[str, Engine] = {}
 _RUNTIME_SESSION_CACHE: dict[str, sessionmaker[Session]] = {}
+
+
+def resolve_engine() -> Engine:
+    """Return the active SQLAlchemy engine matching the current DATABASE_URL."""
+    current_url = os.getenv("DATABASE_URL", DEFAULT_DATABASE_URL)
+    if current_url == _INITIAL_DATABASE_URL:
+        return globals()["engine"]
+    cached_engine = _RUNTIME_ENGINE_CACHE.get(current_url)
+    if cached_engine is None:
+        cached_engine = create_engine_for_url(current_url)
+        _RUNTIME_ENGINE_CACHE[current_url] = cached_engine
+    return cached_engine
 
 
 def _resolve_session_factory() -> sessionmaker[Session]:
@@ -64,7 +78,7 @@ def _resolve_session_factory() -> sessionmaker[Session]:
         return SessionLocal
     cached = _RUNTIME_SESSION_CACHE.get(current_url)
     if cached is None:
-        runtime_engine = create_engine_for_url(current_url)
+        runtime_engine = resolve_engine()
         cached = sessionmaker(
             bind=runtime_engine,
             autoflush=False,
@@ -75,11 +89,26 @@ def _resolve_session_factory() -> sessionmaker[Session]:
     return cached
 
 
+def dispose_runtime_engines(url: Optional[str] = None) -> None:
+    """Dispose cached runtime SQLAlchemy engines and clear session caches."""
+    if url is not None:
+        _RUNTIME_SESSION_CACHE.pop(url, None)
+        cached_engine = _RUNTIME_ENGINE_CACHE.pop(url, None)
+        if cached_engine is not None:
+            cached_engine.dispose()
+        return
+
+    _RUNTIME_SESSION_CACHE.clear()
+    for cached_engine in _RUNTIME_ENGINE_CACHE.values():
+        cached_engine.dispose()
+    _RUNTIME_ENGINE_CACHE.clear()
+
+
 def init_db(target_engine: Optional[Engine] = None, *, engine: Optional[Engine] = None) -> Engine:
-    """Create all App DB tables for the provided or default engine."""
+    """Create all App DB tables for the provided or resolved runtime engine."""
     import backend.models  # noqa: F401
 
-    resolved = engine or target_engine or globals()["engine"]
+    resolved = engine or target_engine or resolve_engine()
     Base.metadata.create_all(bind=resolved)
     return resolved
 

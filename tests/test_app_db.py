@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import inspect, text
 from sqlalchemy.exc import IntegrityError
 
-from backend.db import Base, create_engine_for_url, get_db, init_db
+from backend.db import Base, create_engine_for_url, dispose_runtime_engines, get_db, init_db, resolve_engine
 import backend.models  # noqa: F401
 from backend.models import (
     MagicLinkToken,
@@ -39,8 +39,26 @@ def test_sqlite_enables_wal_and_foreign_keys(tmp_path):
     with engine.connect() as conn:
         journal_mode = conn.execute(text("PRAGMA journal_mode;")).scalar()
         foreign_keys = conn.execute(text("PRAGMA foreign_keys;")).scalar()
+        busy_timeout = conn.execute(text("PRAGMA busy_timeout;")).scalar()
     assert str(journal_mode).lower() == "wal"
     assert foreign_keys == 1
+    assert busy_timeout == 5000
+    engine.dispose()
+
+
+def test_resolve_engine_and_dispose_runtime_engines(tmp_path, monkeypatch):
+    db_file = tmp_path / "runtime.db"
+    db_url = f"sqlite:///{db_file}"
+    monkeypatch.setenv("DATABASE_URL", db_url)
+
+    runtime_engine = init_db()
+    assert runtime_engine is resolve_engine()
+    assert "users" in set(inspect(runtime_engine).get_table_names())
+
+    dispose_runtime_engines(db_url)
+    recreated = resolve_engine()
+    assert recreated is not runtime_engine
+    dispose_runtime_engines(db_url)
 
 
 def test_init_db_and_get_db_roundtrip(tmp_path, monkeypatch):

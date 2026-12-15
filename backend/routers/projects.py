@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import logging
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
@@ -27,6 +28,7 @@ from backend.services.spatial import SpatialService
 
 MAX_PROJECT_LOCATIONS = 20
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/projects", tags=["projects"])
 
 
@@ -165,8 +167,12 @@ def _resolve_baseline_snapshot_id(spatial_service: SpatialService, category: str
                 cleaned = str(metric.updated_at).strip()
                 if cleaned:
                     return cleaned
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning(
+            "Failed to resolve baseline snapshot timestamp for category '%s': %s",
+            category,
+            exc,
+        )
     return datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
 
@@ -191,12 +197,14 @@ def _sync_monitored_location(
             location.baseline_snapshot_id = _resolve_baseline_snapshot_id(svc, project.category)
 
         if existing is not None:
+            was_inactive = not existing.is_active
             existing.category = project.category
             existing.label = location.label
             existing.lat = location.lat
             existing.lon = location.lon
             existing.is_active = True
-            existing.alert_enabled = True
+            if was_inactive:
+                existing.alert_enabled = True
             if existing.baseline_snapshot_id is None:
                 existing.baseline_snapshot_id = location.baseline_snapshot_id
         else:
@@ -378,6 +386,11 @@ def update_project(
     """Update fields on a survey project owned by the authenticated user."""
     project = _get_user_project_or_404(db, project_id, current_user.id)
     updates = payload.model_dump(exclude_unset=True)
+    if "category" in updates and updates["category"] != project.category and project.locations:
+        raise HTTPException(
+            status_code=422,
+            detail="Kategori proyek tidak dapat diubah setelah lokasi ditambahkan.",
+        )
     if updates:
         for field, value in updates.items():
             setattr(project, field, value)

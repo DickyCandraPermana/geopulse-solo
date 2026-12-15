@@ -8,8 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session, sessionmaker
 
-from backend import db as app_db
-from backend.db import create_engine_for_url, get_db, init_db
+from backend.db import create_engine_for_url, dispose_runtime_engines, get_db, init_db
 from backend.main import app
 
 
@@ -43,9 +42,7 @@ def app_client(tmp_path, monkeypatch) -> Generator[TestClient, None, None]:
             yield client
     finally:
         app.dependency_overrides.pop(get_db, None)
-        cached_factory = app_db._RUNTIME_SESSION_CACHE.pop(db_url, None)
-        if cached_factory is not None:
-            cached_factory.kw["bind"].dispose()
+        dispose_runtime_engines(db_url)
         test_engine.dispose()
 
 

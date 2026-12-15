@@ -22,8 +22,11 @@ import {
   deleteProjectLocation,
   formatRentComparisonHint,
   groupLocalCompareByCategory,
-  importLocalCandidates,
+  importLocalCompareGroups,
   LOCATION_STATUS_META,
+  MAX_PROJECT_LOCATIONS,
+  parseAreaInput,
+  parseRentInput,
   updateProjectLocation,
 } from "../lib/projects";
 import type {
@@ -47,7 +50,7 @@ interface Props {
   onProjectsChange: (next: ProjectResponse[]) => void;
   onRefreshProjects: () => Promise<void>;
   localCompareItems: InspectResponse[];
-  onClearLocalCompare: () => void;
+  onClearLocalCompare: (remainingItems?: InspectResponse[]) => void;
   onOpenAuth: () => void;
   onLogout: () => void;
   onGoHome: () => void;
@@ -139,16 +142,17 @@ function CandidateLocationCard({
     location.field_notes,
   ]);
 
-  const parsedRent =
-    rentInput.trim() === "" ? null : Math.round(Number(rentInput.replace(/[^\d]/g, "")));
-  const parsedAreaRaw = areaInput.trim() === "" ? null : Number(areaInput);
-  const parsedArea =
-    parsedAreaRaw != null && Number.isFinite(parsedAreaRaw) ? parsedAreaRaw : null;
+  const rentParsed = parseRentInput(rentInput);
+  const areaParsed = parseAreaInput(areaInput);
+  const parsedRent = rentParsed.value;
+  const parsedArea = areaParsed.value;
 
   const isDirty =
     label.trim() !== location.label ||
     status !== location.status ||
+    !rentParsed.valid ||
     parsedRent !== location.asking_rent_idr_year ||
+    !areaParsed.valid ||
     parsedArea !== location.area_sqm ||
     fieldNotes.trim() !== location.field_notes;
 
@@ -165,7 +169,11 @@ function CandidateLocationCard({
       setCardError("Nama titik lokasi wajib diisi.");
       return;
     }
-    if (parsedArea !== null && parsedArea <= 0) {
+    if (!rentParsed.valid) {
+      setCardError("Harga sewa tahunan harus berupa angka non-negatif yang valid.");
+      return;
+    }
+    if (!areaParsed.valid) {
       setCardError("Luas bangunan harus lebih dari 0 m2.");
       return;
     }
@@ -485,30 +493,36 @@ export function ProjectsView({
   };
 
   const handleImportLocal = async () => {
-    const groups = groupLocalCompareByCategory(localCompareItems);
-    if (groups.length === 0) {
+    if (groupLocalCompareByCategory(localCompareItems).length === 0) {
       onClearLocalCompare();
       return;
     }
     setImportingLocal(true);
     setActionError(null);
+    setImportSuccessMsg(null);
     try {
-      let lastImportedId: string | null = null;
-      for (const group of groups) {
-        const existingMatching = projects.find((p) => p.category === group.category);
-        const res = await importLocalCandidates({
-          category: group.category,
-          items: group.items,
-          project_id: existingMatching?.id,
-        });
-        lastImportedId = res.id;
-      }
+      const result = await importLocalCompareGroups(localCompareItems, projects);
       await onRefreshProjects();
-      if (lastImportedId) onSelectProject(lastImportedId);
-      onClearLocalCompare();
-      setImportSuccessMsg(
-        `Berhasil mengimpor ${localCompareItems.length} lokasi tersimpan dari browser ke proyek akunmu.`
-      );
+      if (result.lastImportedProjectId) {
+        onSelectProject(result.lastImportedProjectId);
+      }
+      onClearLocalCompare(result.remainingItems);
+      if (result.importedCount > 0) {
+        setImportSuccessMsg(
+          `Berhasil mengimpor ${result.importedCount} lokasi tersimpan dari browser ke proyek akunmu.`
+        );
+      } else if (!result.hitCap) {
+        setImportSuccessMsg(
+          "Semua lokasi perbandingan sudah tersimpan di proyek akunmu."
+        );
+      }
+      if (result.hitCap) {
+        setActionError(
+          result.importedCount > 0
+            ? `Sebagian lokasi belum terimpor karena proyek sudah mencapai batas maksimal ${MAX_PROJECT_LOCATIONS} kandidat.`
+            : `Proyek tujuan sudah penuh (maksimal ${MAX_PROJECT_LOCATIONS} lokasi). Lokasi browser belum dihapus agar bisa dipindahkan ke proyek baru.`
+        );
+      }
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
     } finally {

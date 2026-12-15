@@ -12,6 +12,37 @@ import type {
 } from "../types/geopulse";
 import { authorizedFetch } from "./auth";
 
+export const MAX_PROJECT_LOCATIONS = 20;
+
+export interface ParsedNumericInput {
+  value: number | null;
+  valid: boolean;
+}
+
+export function parseRentInput(raw: string): ParsedNumericInput {
+  const trimmed = raw.trim();
+  if (trimmed === "") {
+    return { value: null, valid: true };
+  }
+  const num = Number(trimmed);
+  if (!Number.isFinite(num) || !Number.isInteger(num) || num < 0) {
+    return { value: null, valid: false };
+  }
+  return { value: num, valid: true };
+}
+
+export function parseAreaInput(raw: string): ParsedNumericInput {
+  const trimmed = raw.trim();
+  if (trimmed === "") {
+    return { value: null, valid: true };
+  }
+  const num = Number(trimmed);
+  if (!Number.isFinite(num) || num <= 0) {
+    return { value: null, valid: false };
+  }
+  return { value: num, valid: true };
+}
+
 export interface RentComparisonHint {
   monthlyIdr: number | null;
   rentPerSqmYear: number | null;
@@ -337,4 +368,69 @@ export async function saveLocationToCategoryProject({
   });
 
   return { project: target, addedLocation, wasCreated };
+}
+
+export interface ImportLocalCompareResult<T> {
+  importedCount: number;
+  lastImportedProjectId: string | null;
+  remainingItems: T[];
+  hitCap: boolean;
+}
+
+export async function importLocalCompareGroups<
+  T extends { h3_id: string; category: CategoryType; zone_name?: string }
+>(
+  localCompareItems: T[],
+  projects: ProjectResponse[],
+  importFn: typeof importLocalCandidates = importLocalCandidates
+): Promise<ImportLocalCompareResult<T>> {
+  const groups = groupLocalCompareByCategory(localCompareItems);
+  if (groups.length === 0) {
+    return {
+      importedCount: 0,
+      lastImportedProjectId: null,
+      remainingItems: [],
+      hitCap: false,
+    };
+  }
+
+  let importedCount = 0;
+  let lastImportedProjectId: string | null = null;
+  let hitCap = false;
+  const remainingKeys = new Set<string>();
+
+  for (const group of groups) {
+    const existingMatching = projects.find((p) => p.category === group.category);
+    const beforeCount = existingMatching ? existingMatching.location_count : 0;
+    const res = await importFn({
+      category: group.category,
+      items: group.items,
+      project_id: existingMatching?.id,
+    });
+    lastImportedProjectId = res.id;
+    importedCount += Math.max(0, res.location_count - beforeCount);
+
+    const presentH3Ids = new Set(res.locations.map((loc) => loc.h3_id));
+    const unimported = group.items.filter((item) => !presentH3Ids.has(item.h3_id));
+    if (unimported.length > 0 && res.location_count >= MAX_PROJECT_LOCATIONS) {
+      hitCap = true;
+      for (const item of unimported) {
+        remainingKeys.add(`${group.category}:${item.h3_id}`);
+      }
+    }
+  }
+
+  const remainingItems =
+    remainingKeys.size === 0
+      ? []
+      : localCompareItems.filter((item) =>
+          remainingKeys.has(`${item.category}:${item.h3_id}`)
+        );
+
+  return {
+    importedCount,
+    lastImportedProjectId,
+    remainingItems,
+    hitCap,
+  };
 }

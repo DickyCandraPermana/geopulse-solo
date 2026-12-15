@@ -12,7 +12,8 @@ from urllib.parse import urlencode
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.auth import (
@@ -166,7 +167,20 @@ def verify_google_id_token(id_token: str) -> dict[str, Any]:
             detail="Token Google tidak valid.",
         )
 
-    claims = resp.json()
+    try:
+        claims = resp.json()
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Respons layanan verifikasi Google tidak valid.",
+        ) from exc
+
+    if not isinstance(claims, dict):
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Respons layanan verifikasi Google tidak valid.",
+        )
+
     email_verified = str(claims.get("email_verified", "")).lower() == "true"
     if not claims.get("sub") or not claims.get("email") or not email_verified:
         raise HTTPException(
@@ -204,7 +218,14 @@ def register(
         password_hash=hash_password(payload.password),
     )
     db.add(user)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Email sudah terdaftar. Silakan masuk.",
+        ) from exc
     db.refresh(user)
     return _issue_session_response(response, user)
 
@@ -240,13 +261,18 @@ def request_magic_link(
         expires_at=datetime.now(timezone.utc) + timedelta(minutes=MAGIC_LINK_EXPIRE_MINUTES),
     )
     db.add(record)
-    db.flush()
+    db.commit()
+    record_id = record.id
     try:
         send_magic_link_email(payload.email, raw_token)
     except Exception:
-        db.rollback()
+        try:
+            db.execute(delete(MagicLinkToken).where(MagicLinkToken.id == record_id))
+            db.commit()
+        except Exception:
+            db.rollback()
+            logger.exception("Failed to clean up magic-link token %s after email error", record_id)
         raise
-    db.commit()
     return MagicLinkRequestResponse(
         status="sent",
         message="Tautan masuk telah dikirim ke email Anda.",
@@ -284,9 +310,13 @@ def verify_magic_link(
             detail="Tautan masuk telah kedaluwarsa.",
         )
 
+    record_id = record.id
+    record_email = record.email
+    record_user_id = record.user_id
+
     consumed = db.execute(
         update(MagicLinkToken)
-        .where(MagicLinkToken.id == record.id, MagicLinkToken.consumed_at.is_(None))
+        .where(MagicLinkToken.id == record_id, MagicLinkToken.consumed_at.is_(None))
         .values(consumed_at=now)
     )
     if consumed.rowcount != 1:
@@ -296,26 +326,45 @@ def verify_magic_link(
             detail="Tautan masuk sudah digunakan.",
         )
 
-    user = db.get(User, record.user_id) if record.user_id else None
+    user = db.get(User, record_user_id) if record_user_id else None
     if user is None:
-        user = db.scalar(select(User).where(User.email == record.email))
-    if user is None:
-        user = User(
-            email=record.email,
-            full_name="",
-            auth_provider="email",
-        )
-        db.add(user)
-        db.flush()
+        user = db.scalar(select(User).where(User.email == record_email))
+    try:
+        if user is None:
+            user = User(
+                email=record_email,
+                full_name="",
+                auth_provider="email",
+            )
+            db.add(user)
+            db.flush()
 
-    if record.user_id is None:
-        db.execute(
+        if record_user_id is None:
+            db.execute(
+                update(MagicLinkToken)
+                .where(MagicLinkToken.id == record_id)
+                .values(user_id=user.id)
+            )
+
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        user = db.scalar(select(User).where(User.email == record_email))
+        if user is None:
+            raise
+        consumed_retry = db.execute(
             update(MagicLinkToken)
-            .where(MagicLinkToken.id == record.id)
-            .values(user_id=user.id)
+            .where(MagicLinkToken.id == record_id, MagicLinkToken.consumed_at.is_(None))
+            .values(consumed_at=now, user_id=record_user_id or user.id)
         )
+        if consumed_retry.rowcount != 1:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Tautan masuk sudah digunakan.",
+            )
+        db.commit()
 
-    db.commit()
     db.refresh(user)
     return _issue_session_response(response, user)
 
@@ -350,7 +399,28 @@ def google_oauth(
     elif not user.full_name and full_name:
         user.full_name = full_name
 
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        user = db.scalar(select(User).where(User.google_sub == google_sub))
+        if user is None:
+            user = db.scalar(select(User).where(User.email == email))
+            if user is None:
+                raise
+            if user.google_sub is not None and user.google_sub != google_sub:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Email ini sudah tertaut dengan akun Google lain.",
+                ) from exc
+            user.google_sub = google_sub
+            if not user.full_name and full_name:
+                user.full_name = full_name
+            db.commit()
+        elif not user.full_name and full_name:
+            user.full_name = full_name
+            db.commit()
+
     db.refresh(user)
     return _issue_session_response(response, user)
 

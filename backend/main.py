@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from backend.db import _resolve_session_factory, init_db
+from backend.db import init_db
 from backend.routers import auth as auth_router
 from backend.routers import projects as projects_router
 from backend.schemas import (
@@ -38,7 +38,7 @@ service = SpatialService(DB_PATH)
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    init_db(engine=_resolve_session_factory().kw["bind"])
+    init_db()
     yield
     service.close()
 

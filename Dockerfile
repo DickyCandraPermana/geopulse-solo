@@ -4,6 +4,8 @@ RUN npm install -g pnpm@10.33.0
 COPY frontend/package.json frontend/pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile
 COPY frontend/ ./
+ARG VITE_GOOGLE_CLIENT_ID=""
+ENV VITE_GOOGLE_CLIENT_ID=${VITE_GOOGLE_CLIENT_ID}
 ENV NODE_OPTIONS="--max-old-space-size=1024"
 RUN pnpm run build
 
@@ -15,9 +17,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 COPY requirements-prod.txt ./
 RUN pip install --no-cache-dir -r requirements-prod.txt
 
+COPY alembic.ini ./
+COPY alembic/ ./alembic/
 COPY backend/ ./backend/
 COPY data/processed/geopulse_solo.duckdb ./data/processed/geopulse_solo.duckdb
 COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
 
 EXPOSE 8000
-CMD ["uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+CMD ["sh", "-c", "alembic upgrade head && exec uvicorn backend.main:app --host 0.0.0.0 --port 8000 --workers 1"]

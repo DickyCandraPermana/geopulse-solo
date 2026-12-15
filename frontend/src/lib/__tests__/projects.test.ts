@@ -3,7 +3,10 @@ import {
   appendLocationToProjectInList,
   formatRentComparisonHint,
   groupLocalCompareByCategory,
+  importLocalCompareGroups,
   LOCATION_STATUS_META,
+  parseAreaInput,
+  parseRentInput,
   saveLocationToCategoryProject,
   upsertProjectInList,
 } from "../projects";
@@ -181,5 +184,111 @@ describe("routes parsing and workspace jump URL", () => {
       h3Id: null,
       magicToken: "abc123456789",
     });
+  });
+});
+
+describe("parseRentInput and parseAreaInput", () => {
+  it("parses valid rent/area values and rejects negative or malformed strings", () => {
+    expect(parseRentInput("")).toEqual({ value: null, valid: true });
+    expect(parseRentInput("   ")).toEqual({ value: null, valid: true });
+    expect(parseRentInput("0")).toEqual({ value: 0, valid: true });
+    expect(parseRentInput("48000000")).toEqual({ value: 48_000_000, valid: true });
+    expect(parseRentInput("48.5")).toEqual({ value: null, valid: false });
+    expect(parseRentInput("-5000")).toEqual({ value: null, valid: false });
+    expect(parseRentInput("abc")).toEqual({ value: null, valid: false });
+    expect(parseRentInput("1.2.3")).toEqual({ value: null, valid: false });
+    expect(parseRentInput("Infinity")).toEqual({ value: null, valid: false });
+
+    expect(parseAreaInput("")).toEqual({ value: null, valid: true });
+    expect(parseAreaInput("60.5")).toEqual({ value: 60.5, valid: true });
+    expect(parseAreaInput("0")).toEqual({ value: null, valid: false });
+    expect(parseAreaInput("-10")).toEqual({ value: null, valid: false });
+    expect(parseAreaInput("luas")).toEqual({ value: null, valid: false });
+  });
+});
+
+describe("importLocalCompareGroups", () => {
+  const makeLoc = (h3_id: string, project_id = "proj-1"): ProjectLocationResponse => ({
+    id: `loc-${h3_id}`,
+    project_id,
+    h3_id,
+    label: h3_id,
+    lat: -7.56,
+    lon: 110.82,
+    status: "incaran",
+    asking_rent_idr_year: null,
+    area_sqm: null,
+    field_notes: "",
+    baseline_snapshot_id: null,
+    opened_at: null,
+    is_monitored: false,
+    monitored_location_id: null,
+    perwali_nsr_jt: 3.0,
+    monthly_rent_idr: null,
+    rent_per_sqm_year: null,
+    rent_vs_nsr_ratio: null,
+    created_at: "2026-12-15T00:00:00Z",
+    updated_at: "2026-12-15T00:00:00Z",
+  });
+
+  const makeProject = (h3Ids: string[]): ProjectResponse => ({
+    id: "proj-1",
+    user_id: "user-1",
+    name: "Survei Kopi",
+    category: "coffee_shop",
+    notes: "",
+    location_count: h3Ids.length,
+    locations: h3Ids.map((id) => makeLoc(id)),
+    created_at: "2026-12-15T00:00:00Z",
+    updated_at: "2026-12-15T00:00:00Z",
+  });
+
+  it("computes actual imported count excluding already-saved items", async () => {
+    const existing = makeProject(["h3-existing"]);
+    const importFn = vi.fn(async () => makeProject(["h3-existing", "h3-new"]));
+
+    const res = await importLocalCompareGroups(
+      [
+        { h3_id: "h3-existing", category: "coffee_shop", zone_name: "Sudah Ada" },
+        { h3_id: "h3-new", category: "coffee_shop", zone_name: "Baru" },
+      ],
+      [existing],
+      importFn
+    );
+
+    expect(res.importedCount).toBe(1);
+    expect(res.hitCap).toBe(false);
+    expect(res.remainingItems).toEqual([]);
+  });
+
+  it("retains unimported local items without clearing when project hits 20-location cap", async () => {
+    const fullIds = Array.from({ length: 20 }, (_, i) => `h3-${i}`);
+    const fullProject = makeProject(fullIds);
+    const importFn = vi.fn(async () => fullProject);
+
+    const localItems = [
+      { h3_id: "h3-new-1", category: "coffee_shop" as const, zone_name: "Kandidat A" },
+      { h3_id: "h3-new-2", category: "coffee_shop" as const, zone_name: "Kandidat B" },
+    ];
+    const res = await importLocalCompareGroups(localItems, [fullProject], importFn);
+
+    expect(res.importedCount).toBe(0);
+    expect(res.hitCap).toBe(true);
+    expect(res.remainingItems).toEqual(localItems);
+  });
+
+  it("retains only remaining unimported items on partial cap import (19 -> 20)", async () => {
+    const nineteenIds = Array.from({ length: 19 }, (_, i) => `h3-${i}`);
+    const project19 = makeProject(nineteenIds);
+    const project20 = makeProject([...nineteenIds, "h3-new-1"]);
+    const importFn = vi.fn(async () => project20);
+
+    const item1 = { h3_id: "h3-new-1", category: "coffee_shop" as const, zone_name: "Kandidat A" };
+    const item2 = { h3_id: "h3-new-2", category: "coffee_shop" as const, zone_name: "Kandidat B" };
+    const res = await importLocalCompareGroups([item1, item2], [project19], importFn);
+
+    expect(res.importedCount).toBe(1);
+    expect(res.hitCap).toBe(true);
+    expect(res.remainingItems).toEqual([item2]);
   });
 });
