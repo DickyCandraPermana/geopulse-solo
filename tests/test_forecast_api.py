@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 import duckdb
 from fastapi.testclient import TestClient
 import pandas as pd
@@ -315,3 +317,64 @@ def test_forecast_endpoint_enforces_validation_thresholds_and_honest_reason(tmp_
 def test_forecast_unknown_cell_returns_404():
     with TestClient(main_module.app) as client:
         assert client.get("/api/v1/forecast/89invalid?category=coffee_shop").status_code == 404
+
+
+def test_forecast_handles_nan_history_and_six_plus_untrained_copy(tmp_path, monkeypatch):
+    tmp_db = tmp_path / "nan_and_six_plus.duckdb"
+    h3_ids = _build_temp_forecast_db(tmp_db, n_periods=7, trend_slope=0.3, categories=("coffee_shop",))
+    cell_hist = h3_ids[0]
+    cell_v1_nan = h3_ids[1]
+
+    with duckdb.connect(str(tmp_db)) as con:
+        con.execute("ALTER TABLE snapshots ADD COLUMN IF NOT EXISTS source_completeness VARCHAR")
+        con.execute("UPDATE snapshots SET source_completeness = 'osm_only_partial'")
+        # Inject DOUBLE NaN into cell_snapshots history and into cell_predictions fallback cell
+        con.execute(
+            """
+            UPDATE cell_snapshots
+            SET post_entry_market_share = CAST('NaN' AS DOUBLE),
+                suitability_score = CAST('NaN' AS DOUBLE),
+                net_feasibility = CAST('NaN' AS DOUBLE)
+            WHERE h3_id = ? AND snapshot_id = (SELECT MIN(snapshot_id) FROM snapshots)
+            """,
+            [cell_hist],
+        )
+        con.execute("DELETE FROM cell_snapshots WHERE h3_id = ?", [cell_v1_nan])
+        con.execute(
+            """
+            UPDATE cell_predictions
+            SET post_entry_market_share = CAST('NaN' AS DOUBLE),
+                suitability_score = CAST('NaN' AS DOUBLE),
+                net_feasibility = CAST('NaN' AS DOUBLE)
+            WHERE h3_id = ?
+            """,
+            [cell_v1_nan],
+        )
+
+    tmp_service = SpatialService(tmp_db)
+    monkeypatch.setattr(main_module, "service", tmp_service)
+    try:
+        with TestClient(main_module.app) as client:
+            resp = client.get(f"/api/v1/forecast/{cell_hist}?category=coffee_shop")
+            assert resp.status_code == 200
+            body = resp.json()
+            assert body["forecast_available"] is False
+            assert len(body["history"]) == 7
+            assert "belum dilatih atau divalidasi" in body["reason"].lower()
+            assert "belum cukup" not in body["reason"].lower()
+            assert "—" not in body["reason"]
+            for pt in body["history"]:
+                assert math.isfinite(pt["post_entry_market_share"])
+                assert math.isfinite(pt["suitability_score"])
+                assert math.isfinite(pt["net_feasibility"])
+
+            resp_v1 = client.get(f"/api/v1/forecast/{cell_v1_nan}?category=coffee_shop")
+            assert resp_v1.status_code == 200
+            body_v1 = resp_v1.json()
+            assert body_v1["forecast_available"] is False
+            assert len(body_v1["history"]) == 1
+            assert "minimal 6 periode" in body_v1["reason"].lower()
+            assert math.isfinite(body_v1["history"][0]["post_entry_market_share"])
+            assert body_v1["history"][0]["post_entry_market_share"] == 0.0
+    finally:
+        tmp_service.close()

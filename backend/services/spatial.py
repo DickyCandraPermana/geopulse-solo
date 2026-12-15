@@ -127,6 +127,18 @@ def _is_finite_number(value: object) -> bool:
         return False
 
 
+def _finite_float(value: object, default: float = 0.0) -> float:
+    if not _is_finite_number(value):
+        return default
+    return float(value)
+
+
+def _finite_int(value: object, default: int = 0) -> int:
+    if not _is_finite_number(value):
+        return default
+    return int(round(float(value)))
+
+
 def _format_feature_val(feat: str, val: float) -> str:
     if feat in ("building_coverage", "restricted_road_ratio", "rdtr_comm_share"):
         return f"{val * 100:.1f}%"
@@ -722,14 +734,26 @@ class SpatialService:
             "created_at": created_at,
         }
 
+    def _snapshots_source_filter(self, cur: duckdb.DuckDBPyConnection) -> tuple[bool, str]:
+        snap_cols = {r[0] for r in cur.execute("DESCRIBE snapshots").fetchall()}
+        has_col = "source_completeness" in snap_cols
+        where_clause = (
+            "WHERE COALESCE(source_completeness, '') != 'osm_only_partial'"
+            if has_col
+            else ""
+        )
+        return has_col, where_clause
+
     def list_snapshots(self) -> list[dict[str, str]]:
         with self._cursor() as cur:
             tables = {r[0] for r in cur.execute("SHOW TABLES").fetchall()}
             if "snapshots" in tables:
+                _, where_clause = self._snapshots_source_filter(cur)
                 rows = cur.execute(
-                    """
+                    f"""
                     SELECT snapshot_id, snapshot_date, overture_release, fsq_release, osm_cutoff_date, created_at
                     FROM snapshots
+                    {where_clause}
                     ORDER BY snapshot_date ASC, snapshot_id ASC
                     """
                 ).fetchall()
@@ -758,11 +782,29 @@ class SpatialService:
         snapshot_table: str,
         snapshot_id: str,
     ) -> str:
-        has_snapshots = (
-            "snapshots" in tables
-            and cur.execute("SELECT COUNT(*) FROM snapshots").fetchone()[0] > 0
-        )
+        has_snapshots = False
+        has_source_col = False
+        if "snapshots" in tables:
+            has_source_col, where_clause = self._snapshots_source_filter(cur)
+            has_snapshots = (
+                cur.execute(f"SELECT COUNT(*) FROM snapshots {where_clause}").fetchone()[0] > 0
+            )
         if snapshot_table in tables and has_snapshots:
+            if has_source_col:
+                is_complete = (
+                    cur.execute(
+                        """
+                        SELECT COUNT(*)
+                        FROM snapshots
+                        WHERE snapshot_id = ?
+                          AND COALESCE(source_completeness, '') != 'osm_only_partial'
+                        """,
+                        [snapshot_id],
+                    ).fetchone()[0]
+                    > 0
+                )
+                if not is_complete:
+                    return "empty"
             return "snapshot"
         v1_snap_id = self._synthesized_v1_snapshot(cur, tables)["snapshot_id"]
         if snapshot_id == v1_snap_id:
@@ -979,10 +1021,10 @@ class SpatialService:
                     ForecastHistoryPoint(
                         snapshot_id=str(r[0]),
                         snapshot_date=str(r[1]),
-                        target_count=int(round(float(r[2] or 0))),
-                        post_entry_market_share=float(r[3] or 0.0),
-                        suitability_score=float(r[4] or 0.0),
-                        net_feasibility=float(r[5] or 0.0),
+                        target_count=_finite_int(r[2]),
+                        post_entry_market_share=_finite_float(r[3]),
+                        suitability_score=_finite_float(r[4]),
+                        net_feasibility=_finite_float(r[5]),
                     )
                     for r in hist_rows
                 ]
@@ -993,10 +1035,10 @@ class SpatialService:
                     ForecastHistoryPoint(
                         snapshot_id=v1_snap["snapshot_id"],
                         snapshot_date=v1_snap["snapshot_date"],
-                        target_count=int(round(float(pred_row[0] or 0))),
-                        post_entry_market_share=float(pred_row[1] or 0.0),
-                        suitability_score=float(pred_row[2] or 0.0),
-                        net_feasibility=float(pred_row[3] or 0.0),
+                        target_count=_finite_int(pred_row[0]),
+                        post_entry_market_share=_finite_float(pred_row[1]),
+                        suitability_score=_finite_float(pred_row[2]),
+                        net_feasibility=_finite_float(pred_row[3]),
                     )
                 ]
 
@@ -1126,6 +1168,11 @@ class SpatialService:
         elif fc_rows:
             fallback_reason = (
                 f"Proyeksi belum memenuhi syarat validasi untuk ditampilkan "
+                f"(tersedia {len(history)} periode historis)."
+            )
+        elif len(history) >= 6:
+            fallback_reason = (
+                f"Model proyeksi untuk kategori ini belum dilatih atau divalidasi "
                 f"(tersedia {len(history)} periode historis)."
             )
         else:

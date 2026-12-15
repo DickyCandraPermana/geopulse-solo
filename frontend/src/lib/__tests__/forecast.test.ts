@@ -223,6 +223,112 @@ describe("buildForecastChartGeometry", () => {
       expect(Number.isFinite(pt.y)).toBe(true);
     }
   });
+
+  it("reserves forecast space and keeps >= 36px label spacing on 16-quarter timelines", () => {
+    const sixteenQuarters: ForecastHistoryPoint[] = Array.from({ length: 16 }, (_, idx) => {
+      const year = 2023 + Math.floor(idx / 4);
+      const month = String((idx % 4) * 3 + 1).padStart(2, "0");
+      return {
+        snapshot_id: `${year}-${month}-01`,
+        snapshot_date: `${year}-${month}-01`,
+        target_count: 2 + Math.floor(idx / 4),
+        post_entry_market_share: 32 - idx * 0.4,
+        suitability_score: 0,
+        net_feasibility: 0,
+      };
+    });
+
+    const geom = buildForecastChartGeometry(sixteenQuarters, sampleHorizons, "share");
+    expect(geom.historyPoints).toHaveLength(16);
+    expect(geom.p50Points).toHaveLength(3);
+
+    const allX = [
+      ...geom.historyPoints.map((p) => p.x),
+      ...geom.p50Points.map((p) => p.x),
+    ];
+    for (let i = 1; i < allX.length; i += 1) {
+      expect(allX[i]).toBeGreaterThan(allX[i - 1]);
+    }
+
+    const plotWidth = geom.plotRight - geom.plotLeft;
+    const lastHistX = geom.historyPoints[geom.historyPoints.length - 1].x;
+    expect(geom.plotRight - lastHistX).toBeGreaterThanOrEqual(plotWidth * 0.37);
+
+    const sortedLabels = [...geom.labels].sort((a, b) => a.x - b.x);
+    for (let i = 1; i < sortedLabels.length; i += 1) {
+      expect(sortedLabels[i].x - sortedLabels[i - 1].x).toBeGreaterThanOrEqual(36);
+    }
+    expect(geom.historyPolyline).not.toContain("NaN");
+    expect(geom.p50Polyline).not.toContain("NaN");
+    expect(geom.bandPolygon).not.toContain("NaN");
+  });
+
+  it("hides lastHist label when p50Points[0].x - lastHist.x < 36 and filters non-finite points", () => {
+    const sixteenQuarters: ForecastHistoryPoint[] = Array.from({ length: 16 }, (_, idx) => {
+      const year = 2023 + Math.floor(idx / 4);
+      const month = String((idx % 4) * 3 + 1).padStart(2, "0");
+      return {
+        snapshot_id: `${year}-${month}-01`,
+        snapshot_date: `${year}-${month}-01`,
+        target_count: idx === 5 ? Number.NaN : 2,
+        post_entry_market_share: idx === 5 ? Number.NaN : 25 + idx * 0.2,
+        suitability_score: 0,
+        net_feasibility: 0,
+      };
+    });
+
+    const fourHorizons: ForecastHorizonPoint[] = [
+      ...sampleHorizons,
+      {
+        horizon_months: 18,
+        target_count_p10: 4,
+        target_count_p50: 5,
+        target_count_p90: 6,
+        share_p10: 15,
+        share_p50: 19,
+        share_p90: 24,
+      },
+      {
+        horizon_months: 24,
+        target_count_p10: Number.NaN,
+        target_count_p50: 6,
+        target_count_p90: 7,
+        share_p10: 14,
+        share_p50: Number.POSITIVE_INFINITY,
+        share_p90: 22,
+      },
+    ];
+
+    const geom = buildForecastChartGeometry(sixteenQuarters, fourHorizons, "share");
+    // 1 NaN history point filtered -> 15 finite points; 1 non-finite horizon filtered -> 4 finite horizons
+    expect(geom.historyPoints).toHaveLength(15);
+    expect(geom.p50Points).toHaveLength(4);
+    expect(geom.labels.map((l) => l.text)).not.toContain("Okt 26");
+    expect(geom.historyPolyline).not.toContain("NaN");
+    expect(geom.p50Polyline).not.toContain("NaN");
+    expect(geom.bandPolygon).not.toContain("NaN");
+    for (const pt of [...geom.historyPoints, ...geom.p10Points, ...geom.p50Points, ...geom.p90Points]) {
+      expect(Number.isFinite(pt.x)).toBe(true);
+      expect(Number.isFinite(pt.y)).toBe(true);
+    }
+
+    const allBad = buildForecastChartGeometry(
+      [
+        {
+          snapshot_id: "2024-01-01",
+          snapshot_date: "2024-01-01",
+          target_count: Number.NaN,
+          post_entry_market_share: Number.NaN,
+          suitability_score: 0,
+          net_feasibility: 0,
+        },
+      ],
+      [],
+      "share"
+    );
+    expect(allBad.historyPoints).toEqual([]);
+    expect(allBad.historyPolyline).toBe("");
+  });
 });
 
 describe("fetchCellForecast & isForecastAbortError", () => {
@@ -256,6 +362,33 @@ describe("fetchCellForecast & isForecastAbortError", () => {
       "/api/v1/forecast/898d8242003ffff?category=coffee_shop"
     );
     expect(init).toEqual({ signal: ctrl.signal });
+  });
+
+  it("parses JSON {detail} cleanly on non-OK HTTP responses without raw JSON", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce({
+      ok: false,
+      status: 404,
+      text: async () => JSON.stringify({ detail: "Sel H3 tidak ditemukan di Surakarta." }),
+    }).mockResolvedValueOnce({
+      ok: false,
+      status: 422,
+      text: async () => JSON.stringify({ detail: [{ msg: "Kategori tidak valid" }] }),
+    }).mockResolvedValueOnce({
+      ok: false,
+      status: 503,
+      text: async () => "Layanan sedang sibuk",
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(fetchCellForecast("898d8242003ffff", "coffee_shop")).rejects.toThrow(
+      "Sel H3 tidak ditemukan di Surakarta."
+    );
+    await expect(fetchCellForecast("898d8242003ffff", "coffee_shop")).rejects.toThrow(
+      "Kategori tidak valid"
+    );
+    await expect(fetchCellForecast("898d8242003ffff", "coffee_shop")).rejects.toThrow(
+      "API 503: Layanan sedang sibuk"
+    );
   });
 
   it("detects AbortError across DOMException and Error", () => {

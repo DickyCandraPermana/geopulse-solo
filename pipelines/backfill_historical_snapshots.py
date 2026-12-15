@@ -107,9 +107,9 @@ def build_historical_overpass_query(cutoff_iso: str, bbox: dict[str, float] = BU
 
 
 def _map_osm_tags_to_category(tags: dict[str, Any]) -> tuple[str, str]:
-    am = str(tags.get("amenity", "")).lower()
-    sh = str(tags.get("shop", "")).lower()
-    bld = str(tags.get("building", "")).lower()
+    am = str(tags.get("amenity") or "").lower()
+    sh = str(tags.get("shop") or "").lower()
+    bld = str(tags.get("building") or "").lower()
 
     if sh in ("laundry", "dry_cleaning"):
         return "laundry_service", ("laundromat" if sh == "laundry" else "dry_cleaning")
@@ -140,8 +140,8 @@ def _normalize_overpass_elements(elements: list[dict[str, Any]]) -> pd.DataFrame
             continue
 
         tags = el.get("tags") or {}
-        name = str(tags.get("name", "")).strip()
-        bld = str(tags.get("building", "")).lower()
+        name = str(tags.get("name") or "").strip()
+        bld = str(tags.get("building") or "").lower()
         basic_category, taxonomy_primary = _map_osm_tags_to_category(tags)
 
         classification_input = pd.Series(
@@ -234,6 +234,14 @@ def fetch_osm_pois_at_date(
 
 
 def _probe_osm_time_travel(quarters: list[str], bbox: dict[str, float]) -> dict[str, Any]:
+    if not quarters:
+        return {
+            "available": False,
+            "mirrors_used": {},
+            "sample_counts": {},
+            "error": "No quarters specified.",
+        }
+
     bb = _bbox_str(bbox)
     probe_dates = [quarters[0]] if len(quarters) == 1 else [quarters[0], quarters[-1]]
     sample_counts: dict[str, int] = {}
@@ -361,6 +369,26 @@ def _probe_viirs_worldpop_annual() -> dict[str, Any]:
 def probe_historical_sources(quarters: list[str] | None = None) -> dict[str, Any]:
     """Probe real historical source availability across OSM, Overture, FSQ, and VIIRS/WorldPop."""
     quarters_list = list(quarters) if quarters is not None else list(DEFAULT_QUARTERS)
+    notes = [
+        "OSM Overpass Attic supports arbitrary [date:\"...\"] time-travel queries and provides the primary quarterly POI timeline.",
+        "Overture S3 retains only recent monthly releases (typically ~2 months rolling window, not multi-year quarterly history).",
+        "Foursquare OS Places provides sparse discrete snapshots (2025-02-06, 2026-11-17), not quarterly backfills.",
+        "CARTO DO VIIRS NTL & WorldPop in v1 represent annual 2025 baseline context; historical snapshots carry source_completeness='osm_only_partial'.",
+    ]
+    if not quarters_list:
+        return {
+            "quarters": [],
+            "sources": {
+                "osm_overpass_time_travel": _probe_osm_time_travel([], BUF_BBOX),
+                "overture_releases": {"available": False, "releases": [], "error": "No quarters specified."},
+                "foursquare_os_releases": {"available": False, "releases": [], "details": {}},
+                "viirs_worldpop_annual": _probe_viirs_worldpop_annual(),
+            },
+            "available_historical_periods": [],
+            "available_period_count": 0,
+            "recommended_backfill_source": "none",
+            "notes": notes,
+        }
 
     osm_probe = _probe_osm_time_travel(quarters_list, BUF_BBOX)
     overture_probe = _probe_overture_releases()
@@ -374,13 +402,6 @@ def probe_historical_sources(quarters: list[str] | None = None) -> dict[str, Any
         recommended = "overture_releases"
     else:
         recommended = "none"
-
-    notes = [
-        "OSM Overpass Attic supports arbitrary [date:\"...\"] time-travel queries and provides the primary quarterly POI timeline.",
-        "Overture S3 retains only recent monthly releases (typically ~2 months rolling window, not multi-year quarterly history).",
-        "Foursquare OS Places provides sparse discrete snapshots (2025-02-06, 2026-11-17), not quarterly backfills.",
-        "CARTO DO VIIRS NTL & WorldPop in v1 represent annual 2025 baseline context; historical snapshots carry source_completeness='osm_only_partial'.",
-    ]
 
     return {
         "quarters": quarters_list,

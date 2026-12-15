@@ -23,11 +23,6 @@ interface Props {
   category: CategoryType;
 }
 
-function formatPctComma(value: number, decimals = 1): string {
-  if (!Number.isFinite(value)) return "-";
-  return `${value.toFixed(decimals).replace(".", ",")}%`;
-}
-
 export function ForecastPanel({ h3Id, category }: Props) {
   const [data, setData] = useState<ForecastResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -36,11 +31,14 @@ export function ForecastPanel({ h3Id, category }: Props) {
 
   const requestSeqRef = useRef(0);
   const mountedRef = useRef(true);
+  const retryControllerRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      retryControllerRef.current?.abort();
+      retryControllerRef.current = null;
     };
   }, []);
 
@@ -77,11 +75,22 @@ export function ForecastPanel({ h3Id, category }: Props) {
   );
 
   useEffect(() => {
+    retryControllerRef.current?.abort();
+    retryControllerRef.current = null;
     const ctrl = new AbortController();
     void loadForecast(ctrl.signal);
     return () => {
       ctrl.abort();
+      retryControllerRef.current?.abort();
+      retryControllerRef.current = null;
     };
+  }, [loadForecast]);
+
+  const handleRetry = useCallback(() => {
+    retryControllerRef.current?.abort();
+    const ctrl = new AbortController();
+    retryControllerRef.current = ctrl;
+    void loadForecast(ctrl.signal);
   }, [loadForecast]);
 
   const banner = useMemo(
@@ -140,7 +149,7 @@ export function ForecastPanel({ h3Id, category }: Props) {
         </div>
         <button
           type="button"
-          onClick={() => void loadForecast()}
+          onClick={handleRetry}
           className="inline-flex min-h-[44px] sm:min-h-[34px] cursor-pointer items-center gap-1.5 rounded-xl border border-rose-300 bg-white px-3 py-1.5 text-xs font-semibold text-rose-800 hover:bg-rose-100 dark:border-rose-500/40 dark:bg-slate-900 dark:text-rose-200 dark:hover:bg-slate-800 transition"
         >
           <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
@@ -426,12 +435,12 @@ export function ForecastPanel({ h3Id, category }: Props) {
                 <div className="flex flex-wrap items-center justify-between gap-1 font-semibold text-slate-700 dark:text-slate-300 tabular-nums">
                   <span>
                     Akurasi uji historis: SMAPE{" "}
-                    {formatPctComma(data.validation.backtest_smape)} vs baseline{" "}
-                    {formatPctComma(data.validation.naive_smape)}
+                    {formatMetricValue(data.validation.backtest_smape, "share")} vs patokan tetap{" "}
+                    {formatMetricValue(data.validation.naive_smape, "share")}
                   </span>
                   <span>
                     Arah tepat{" "}
-                    {formatPctComma(data.validation.directional_accuracy * 100, 0)}
+                    {formatMetricValue(data.validation.directional_accuracy * 100, "share", 0)}
                   </span>
                 </div>
                 <p className="leading-relaxed">
@@ -480,13 +489,16 @@ export function ForecastPanel({ h3Id, category }: Props) {
                         {formatSnapshotShortDate(pt.snapshot_date)}
                       </td>
                       <td className="px-2.5 py-1.5 text-teal-700 font-semibold dark:text-teal-300">
-                        {formatPctComma(pt.post_entry_market_share)}
+                        {formatMetricValue(pt.post_entry_market_share, "share")}
                       </td>
                       <td className="px-2.5 py-1.5 text-right text-slate-700 dark:text-slate-300">
                         {pt.target_count}
                       </td>
                       <td className="px-2.5 py-1.5 text-right text-slate-700 dark:text-slate-300">
-                        {pt.net_feasibility.toFixed(0)}/100
+                        {!Number.isFinite(pt.net_feasibility) ||
+                        (pt.suitability_score <= 0 && pt.net_feasibility <= 0)
+                          ? "-"
+                          : `${pt.net_feasibility.toFixed(0)}/100`}
                       </td>
                     </tr>
                   ))}

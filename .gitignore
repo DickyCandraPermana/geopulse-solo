@@ -23,3 +23,6 @@ frontend/.vite/
 Thumbs.db
 .worktrees/
 .superpowers/
+
+# Local runtime SQLite app state
+data/app_state.db*

@@ -628,3 +628,128 @@ def test_write_snapshot_history_tables_deduplicates_primary_keys(tmp_path):
         assert con.execute("SELECT COUNT(*) FROM poi_snapshots WHERE snapshot_id = '2026-12-15'").fetchone()[0] == 3
     finally:
         con.close()
+
+
+def test_spatial_service_excludes_osm_only_partial_from_radar_and_falls_back_to_v1(tmp_path):
+    lat, lon = -7.5675, 110.8180
+    h3_id = h3.latlng_to_cell(lat, lon, 9)
+
+    # Case A: Mixed full + osm_only_partial snapshots (even if partial has a later date)
+    mixed_db = tmp_path / "mixed_completeness.duckdb"
+    con = duckdb.connect(str(mixed_db))
+    try:
+        write_snapshot_history_tables(
+            con,
+            snapshot_id="2024-01-01",
+            snapshot_date="2024-01-01",
+            cells_df=_sample_cells_df(h3_id, suit=0.0, target_count=1),
+            pois_df=_sample_pois_df(lat, lon, include_new_competitor=False),
+            overture_release="",
+            fsq_release="",
+            osm_cutoff_date="2024-01-01",
+        )
+        write_snapshot_history_tables(
+            con,
+            snapshot_id="2026-11-18",
+            snapshot_date="2026-11-18",
+            cells_df=_sample_cells_df(h3_id, suit=76.0, target_count=2),
+            pois_df=_sample_pois_df(lat, lon, include_new_competitor=True),
+            overture_release="2026-11-18.0",
+        )
+        write_snapshot_history_tables(
+            con,
+            snapshot_id="2026-12-31",
+            snapshot_date="2026-12-31",
+            cells_df=_sample_cells_df(h3_id, suit=0.0, target_count=1),
+            pois_df=_sample_pois_df(lat, lon, include_new_competitor=False),
+            overture_release="",
+            fsq_release="",
+            osm_cutoff_date="2026-12-31",
+        )
+        con.execute("ALTER TABLE snapshots ADD COLUMN IF NOT EXISTS source_completeness VARCHAR")
+        con.execute(
+            "UPDATE snapshots SET source_completeness = 'osm_only_partial' WHERE snapshot_id IN ('2024-01-01', '2026-12-31')"
+        )
+        con.execute(
+            "UPDATE snapshots SET source_completeness = 'full' WHERE snapshot_id = '2026-11-18'"
+        )
+    finally:
+        con.close()
+
+    svc = SpatialService(mixed_db)
+    try:
+        snaps = svc.list_snapshots()
+        assert [s["snapshot_id"] for s in snaps] == ["2026-11-18"]
+        assert svc.get_latest_snapshot_id() == "2026-11-18"
+        assert svc.get_snapshot_pois("2024-01-01", "coffee_shop", lat, lon, radius_m=1000.0) == []
+        assert svc.get_snapshot_pois("2026-12-31", "coffee_shop", lat, lon, radius_m=1000.0) == []
+        assert svc.get_snapshot_cell_metrics("2024-01-01", h3_id, "coffee_shop") is None
+        assert svc.get_snapshot_cell_metrics("2026-11-18", h3_id, "coffee_shop") is not None
+        assert len(svc.get_snapshot_pois("2026-11-18", "coffee_shop", lat, lon, radius_m=1000.0)) == 3
+    finally:
+        svc.close()
+
+    # Case B: Only osm_only_partial snapshots + v1 tables -> Radar falls back cleanly to v1
+    partial_only_db = tmp_path / "partial_only_v1.duckdb"
+    con2 = duckdb.connect(str(partial_only_db))
+    try:
+        con2.execute("CREATE TABLE model_metrics (category VARCHAR, overture_release VARCHAR, updated_at VARCHAR)")
+        con2.execute("INSERT INTO model_metrics VALUES ('coffee_shop', '2026-11-18.0', '2026-12-13T12:45:32+00:00')")
+        con2.execute("CREATE TABLE h3_cells (h3_id VARCHAR, viirs_ntl_2025 DOUBLE)")
+        con2.execute("INSERT INTO h3_cells VALUES (?, 20.0)", [h3_id])
+        con2.execute(
+            """
+            CREATE TABLE cell_predictions (
+                h3_id VARCHAR, category VARCHAR, suitability_score DOUBLE,
+                cannibalization_risk DOUBLE, post_entry_market_share DOUBLE,
+                net_feasibility DOUBLE, target_count INTEGER,
+                comp_count_1km_lto INTEGER, demand_pull_2km DOUBLE,
+                non_target_pois INTEGER, kos_dorm_count INTEGER
+            )
+            """
+        )
+        con2.execute(
+            "INSERT INTO cell_predictions VALUES (?, 'coffee_shop', 78.0, 29.0, 71.0, 75.0, 2, 3, 990.0, 12, 2)",
+            [h3_id],
+        )
+        con2.execute(
+            """
+            CREATE TABLE poi_entities (
+                poi_id VARCHAR, h3_id VARCHAR, name VARCHAR, basic_category VARCHAR,
+                taxonomy_primary VARCHAR, category_tags VARCHAR, demand_group VARCHAR,
+                confidence DOUBLE, lat DOUBLE, lon DOUBLE, source VARCHAR
+            )
+            """
+        )
+        con2.execute(
+            "INSERT INTO poi_entities VALUES ('v1-poi', ?, 'Kopi V1', 'coffee_shop', 'coffee_shop', 'coffee_shop', 'food_drink', 0.9, ?, ?, 'overture')",
+            [h3_id, lat + 0.0005, lon],
+        )
+        write_snapshot_history_tables(
+            con2,
+            snapshot_id="2024-01-01",
+            snapshot_date="2024-01-01",
+            cells_df=_sample_cells_df(h3_id, suit=0.0, target_count=1),
+            pois_df=_sample_pois_df(lat, lon, include_new_competitor=False),
+            overture_release="",
+            fsq_release="",
+            osm_cutoff_date="2024-01-01",
+        )
+        con2.execute("ALTER TABLE snapshots ADD COLUMN IF NOT EXISTS source_completeness VARCHAR")
+        con2.execute("UPDATE snapshots SET source_completeness = 'osm_only_partial'")
+    finally:
+        con2.close()
+
+    svc2 = SpatialService(partial_only_db)
+    try:
+        snaps2 = svc2.list_snapshots()
+        assert [s["snapshot_id"] for s in snaps2] == ["2026-12-13"]
+        assert svc2.get_latest_snapshot_id() == "2026-12-13"
+        v1_pois = svc2.get_snapshot_pois("2026-12-13", "coffee_shop", lat, lon, radius_m=1000.0)
+        assert [p["poi_id"] for p in v1_pois] == ["v1-poi"]
+        v1_metrics = svc2.get_snapshot_cell_metrics("2026-12-13", h3_id, "coffee_shop")
+        assert v1_metrics is not None and v1_metrics["suitability_score"] == 78.0
+        assert svc2.get_snapshot_pois("2024-01-01", "coffee_shop", lat, lon, radius_m=1000.0) == []
+        assert svc2.get_snapshot_cell_metrics("2024-01-01", h3_id, "coffee_shop") is None
+    finally:
+        svc2.close()

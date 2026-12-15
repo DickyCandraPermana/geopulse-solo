@@ -94,10 +94,14 @@ export function formatSnapshotShortDate(dateStr: string): string {
   return `${monthLabel} ${year}`;
 }
 
-export function formatMetricValue(value: number, metric: ForecastMetric): string {
+export function formatMetricValue(
+  value: number,
+  metric: ForecastMetric,
+  decimals = 1
+): string {
   if (!Number.isFinite(value)) return "-";
   if (metric === "share") {
-    return `${value.toFixed(1).replace(".", ",")}%`;
+    return `${value.toFixed(decimals).replace(".", ",")}%`;
   }
   const rounded = Math.round(value * 10) / 10;
   return Number.isInteger(rounded)
@@ -112,6 +116,39 @@ export function isForecastAbortError(err: unknown): boolean {
   return Boolean(err && typeof err === "object" && (err as { name?: string }).name === "AbortError");
 }
 
+async function parseForecastErrorDetail(res: Response): Promise<string> {
+  const fallback = `Permintaan gagal (${res.status})`;
+  try {
+    const raw = typeof res.text === "function" ? (await res.text()).trim() : "";
+    if (!raw) return fallback;
+    try {
+      const parsed = JSON.parse(raw) as {
+        detail?: string | Array<{ msg?: string }>;
+      };
+      if (typeof parsed?.detail === "string" && parsed.detail.trim()) {
+        return parsed.detail.trim();
+      }
+      if (Array.isArray(parsed?.detail) && parsed.detail.length > 0) {
+        const msgs = parsed.detail
+          .map((item) =>
+            item && typeof item === "object" && typeof item.msg === "string"
+              ? item.msg.trim()
+              : ""
+          )
+          .filter(Boolean);
+        if (msgs.length > 0) {
+          return msgs.join("; ");
+        }
+      }
+    } catch {
+      // Non-JSON response body: fall back to clean excerpt below.
+    }
+    return `API ${res.status}: ${raw.slice(0, 200)}`;
+  } catch {
+    return fallback;
+  }
+}
+
 export async function fetchCellForecast(
   h3Id: string,
   category: CategoryType,
@@ -120,8 +157,7 @@ export async function fetchCellForecast(
   const url = `${API_BASE}/api/v1/forecast/${encodeURIComponent(h3Id)}?category=${encodeURIComponent(category)}`;
   const res = await fetch(url, { signal });
   if (!res.ok) {
-    const detail = await res.text();
-    throw new Error(`API ${res.status}: ${detail}`);
+    throw new Error(await parseForecastErrorDetail(res));
   }
   return res.json() as Promise<ForecastResponse>;
 }
@@ -139,7 +175,7 @@ export function getForecastBannerCopy(data: ForecastResponse): ForecastBannerCop
       title: "Proyeksi 3-12 Bulan Tervalidasi",
       message:
         cleanReason ||
-        "Proyeksi telah lolos uji mundur historis dan mengungguli model baseline.",
+        "Proyeksi telah lolos uji akurasi historis dan mengungguli patokan tetap.",
       badgeText,
     };
   }
@@ -173,24 +209,36 @@ export function buildForecastChartGeometry(
     (a, b) => a.horizon_months - b.horizon_months
   );
 
-  const histValues = sortedHistory.map((pt) =>
-    metric === "share" ? pt.post_entry_market_share : pt.target_count
-  );
-  const horizonTriples = sortedHorizons.map((h) =>
-    metric === "share"
-      ? { p10: h.share_p10, p50: h.share_p50, p90: h.share_p90, months: h.horizon_months }
-      : {
-          p10: h.target_count_p10,
-          p50: h.target_count_p50,
-          p90: h.target_count_p90,
-          months: h.horizon_months,
-        }
-  );
+  const finiteHistory = sortedHistory
+    .map((pt) => ({
+      pt,
+      value: metric === "share" ? pt.post_entry_market_share : pt.target_count,
+    }))
+    .filter((entry) => Number.isFinite(entry.value));
+
+  const finiteHorizons = sortedHorizons
+    .map((h) =>
+      metric === "share"
+        ? { p10: h.share_p10, p50: h.share_p50, p90: h.share_p90, months: h.horizon_months }
+        : {
+            p10: h.target_count_p10,
+            p50: h.target_count_p50,
+            p90: h.target_count_p90,
+            months: h.horizon_months,
+          }
+    )
+    .filter(
+      (h) =>
+        Number.isFinite(h.months) &&
+        Number.isFinite(h.p10) &&
+        Number.isFinite(h.p50) &&
+        Number.isFinite(h.p90)
+    );
 
   const allValues = [
-    ...histValues,
-    ...horizonTriples.flatMap((h) => [h.p10, h.p50, h.p90]),
-  ].filter((v) => Number.isFinite(v));
+    ...finiteHistory.map((entry) => entry.value),
+    ...finiteHorizons.flatMap((h) => [h.p10, h.p50, h.p90]),
+  ];
 
   if (allValues.length === 0) {
     return {
@@ -236,38 +284,62 @@ export function buildForecastChartGeometry(
     maxVal = Math.max(minVal + 1, Math.ceil(rawMax + pad));
   }
 
-  const totalCount = sortedHistory.length + horizonTriples.length;
+  const histCount = finiteHistory.length;
+  const horizonCount = finiteHorizons.length;
+  const totalCount = histCount + horizonCount;
   const plotWidth = plotRight - plotLeft;
   const plotHeight = plotBottom - plotTop;
 
-  const xForIndex = (idx: number): number => {
+  const useSegmentedX = histCount > 4 && horizonCount > 0;
+  const forecastReserveWidth = plotWidth * 0.38;
+  const historySpanWidth = plotWidth - forecastReserveWidth;
+
+  const xForHistoryIndex = (idx: number): number => {
     if (totalCount <= 1) return round2(plotLeft + plotWidth / 2);
+    if (useSegmentedX) {
+      return round2(plotLeft + (idx / (histCount - 1)) * historySpanWidth);
+    }
     return round2(plotLeft + (idx / (totalCount - 1)) * plotWidth);
   };
 
+  const xForHorizonIndex = (idx: number): number => {
+    if (totalCount <= 1) return round2(plotLeft + plotWidth / 2);
+    if (useSegmentedX) {
+      const historyEndX = plotLeft + historySpanWidth;
+      return round2(
+        historyEndX + ((idx + 1) / horizonCount) * forecastReserveWidth
+      );
+    }
+    return round2(plotLeft + ((histCount + idx) / (totalCount - 1)) * plotWidth);
+  };
+
   const yForValue = (val: number): number => {
+    if (
+      !Number.isFinite(val) ||
+      !Number.isFinite(minVal) ||
+      !Number.isFinite(maxVal) ||
+      maxVal <= minVal
+    ) {
+      return round2((plotTop + plotBottom) / 2);
+    }
     const ratio = (val - minVal) / (maxVal - minVal);
     const clamped = Math.max(0, Math.min(1, ratio));
     return round2(plotBottom - clamped * plotHeight);
   };
 
-  const historyPoints: ForecastChartPoint[] = sortedHistory.map((pt, idx) => {
-    const value = histValues[idx];
-    return {
-      x: xForIndex(idx),
-      y: yForValue(value),
-      value,
-      label: formatSnapshotShortDate(pt.snapshot_date),
-    };
-  });
+  const historyPoints: ForecastChartPoint[] = finiteHistory.map(({ pt, value }, idx) => ({
+    x: xForHistoryIndex(idx),
+    y: yForValue(value),
+    value,
+    label: formatSnapshotShortDate(pt.snapshot_date),
+  }));
 
   const p10Points: ForecastChartPoint[] = [];
   const p50Points: ForecastChartPoint[] = [];
   const p90Points: ForecastChartPoint[] = [];
 
-  horizonTriples.forEach((h, idx) => {
-    const slotIdx = sortedHistory.length + idx;
-    const x = xForIndex(slotIdx);
+  finiteHorizons.forEach((h, idx) => {
+    const x = xForHorizonIndex(idx);
     const label = `+${h.months} bln`;
     p10Points.push({ x, y: yForValue(h.p10), value: h.p10, label });
     p50Points.push({ x, y: yForValue(h.p50), value: h.p50, label });
@@ -310,11 +382,17 @@ export function buildForecastChartGeometry(
       kind: "history",
     });
     const lastHist = historyPoints[historyPoints.length - 1];
-    labels.push({
-      x: lastHist.x,
-      text: lastHist.label,
-      kind: "history",
-    });
+    const firstHorizonX = p50Points.length > 0 ? p50Points[0].x : null;
+    const collidesWithStart = lastHist.x - historyPoints[0].x < 36;
+    const collidesWithHorizon =
+      firstHorizonX !== null && firstHorizonX - lastHist.x < 36;
+    if (!collidesWithStart && !collidesWithHorizon) {
+      labels.push({
+        x: lastHist.x,
+        text: lastHist.label,
+        kind: "history",
+      });
+    }
   }
   for (const pt of p50Points) {
     labels.push({

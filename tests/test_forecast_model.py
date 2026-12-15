@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from backend.services.spatial import SpatialService
 from pipelines.train_eval_forecast import (
     build_panel_features,
     enforce_quantile_bounds,
@@ -143,6 +144,12 @@ def test_validated_model_beats_naive_on_growing_synthetic_series():
     assert res.model_smape <= 20.0
     assert res.model_smape < res.naive_smape
     assert 0.0 <= res.directional_accuracy <= 1.0
+    assert "walk-forward" not in res.reason.lower()
+    assert "backtest" not in res.reason.lower()
+    assert "baseline naif" not in res.reason.lower()
+    assert "patokan tetap" in res.reason.lower()
+    assert "smape" in res.reason.lower()
+    assert "—" not in res.reason
 
     # Also supports pre-built panel DataFrame for multi-quarter horizons
     panel_h2 = build_panel_features(df, horizon_steps=2)
@@ -159,6 +166,10 @@ def test_failed_accuracy_triggers_unvalidated_gate():
     assert res_noisy.n_periods == 8
     assert res_noisy.model_smape > 20.0
     assert "smape" in res_noisy.reason.lower()
+    assert "backtest" not in res_noisy.reason.lower()
+    assert "baseline naif" not in res_noisy.reason.lower()
+    assert "patokan tetap" in res_noisy.reason.lower()
+    assert "—" not in res_noisy.reason
 
     flat_df = make_synthetic_panel(n_cells=25, n_periods=8, constant=True)
     res_flat = evaluate_walk_forward(flat_df, min_periods=6, max_smape=20.0)
@@ -318,3 +329,126 @@ def test_train_and_write_forecasts_persists_to_duckdb_atomically(tmp_path, capsy
             [h3_ids[0]],
         ).fetchone()
         assert v1_val is not None and float(v1_val[0]) == 88.0
+
+
+def test_mixed_source_completeness_cohorts_never_mix_and_enforce_h3_grid(tmp_path):
+    # Case 1: 8 osm_only_partial periods + 2 full periods with a huge jump (50.0)
+    # Must strictly isolate osm_only_partial cohort and never compute partial->full deltas.
+    db_mixed = tmp_path / "mixed_cohorts.duckdb"
+    h3_ids = _seed_duckdb_snapshots(db_mixed, n_periods=8, trend_slope=0.45)
+
+    # Extra non-Surakarta cell outside h3_cells must be excluded by INNER JOIN h3_cells
+    orphan_h3 = h3.latlng_to_cell(-7.2500, 112.7500, 9)
+    with duckdb.connect(str(db_mixed)) as con:
+        con.execute("ALTER TABLE snapshots ADD COLUMN IF NOT EXISTS source_completeness VARCHAR")
+        con.execute("UPDATE snapshots SET source_completeness = 'osm_only_partial'")
+
+        # Add 2 later 'full' snapshots with extreme step jump in target_count
+        for full_snap in ("2026-11-18", "2026-12-15"):
+            con.execute(
+                "INSERT INTO snapshots VALUES (?, ?, '2026-11-18.0', '2026-11-17', ?, 'full')",
+                [full_snap, full_snap, full_snap],
+            )
+            for hid in h3_ids:
+                for cat in ("coffee_shop", "laundry", "minimarket"):
+                    con.execute(
+                        """
+                        INSERT INTO cell_snapshots (
+                            snapshot_id, h3_id, category, post_entry_market_share,
+                            target_count, comp_count_1km_lto, demand_pull_2km,
+                            non_target_pois, kos_dorm_count, viirs_ntl,
+                            suitability_score, cannibalization_risk, net_feasibility
+                        ) VALUES (?, ?, ?, 15.0, 50.0, 90.0, 2000.0, 80, 10, 30.0, 75.0, 85.0, 70.0)
+                        """,
+                        [full_snap, hid, cat],
+                    )
+        # Orphan cell in cell_snapshots not present in h3_cells
+        con.execute(
+            """
+            INSERT INTO cell_snapshots (
+                snapshot_id, h3_id, category, post_entry_market_share,
+                target_count, comp_count_1km_lto, demand_pull_2km,
+                non_target_pois, kos_dorm_count, viirs_ntl,
+                suitability_score, cannibalization_risk, net_feasibility
+            ) VALUES ('2024-01-01', ?, 'coffee_shop', 50.0, 5.0, 2.0, 500.0, 10, 1, 20.0, 60.0, 50.0, 55.0)
+            """,
+            [orphan_h3],
+        )
+
+    summary = train_and_write_forecasts(db_mixed, min_periods=6, max_smape=20.0)
+    # Latest partial snapshot from 8 quarters starting 2024-01-01 is 2025-10-01 (not 2026-12-15!)
+    assert summary["base_snapshot_id"] == "2025-10-01"
+
+    with duckdb.connect(str(db_mixed), read_only=True) as con:
+        assert con.execute("SELECT COUNT(*) FROM cell_forecasts WHERE h3_id = ?", [orphan_h3]).fetchone()[0] == 0
+        h1_rows = con.execute(
+            """
+            SELECT base_snapshot_id, n_periods, p50_value, is_validated
+            FROM cell_forecasts
+            WHERE category = 'coffee_shop' AND horizon_months = 3 AND metric_name = 'target_count'
+            """
+        ).fetchall()
+        assert len(h1_rows) == 40
+        assert all(r[0] == "2025-10-01" for r in h1_rows)
+        assert all(int(r[1]) == 8 for r in h1_rows)
+        assert all(bool(r[3]) is True for r in h1_rows)
+        # Predictions reflect the partial cohort (~3..12), never pulled to 50.0
+        assert max(float(r[2]) for r in h1_rows) < 20.0
+
+    # Case 2: Direct evaluate_walk_forward prefers 'full' when n_full >= min_periods
+    df_partial = make_synthetic_panel(n_cells=35, n_periods=8, trend_slope=0.4)
+    df_partial["source_completeness"] = "osm_only_partial"
+    df_full = make_synthetic_panel(n_cells=35, n_periods=6, trend_slope=0.5, seed=99)
+    df_full["source_completeness"] = "full"
+    df_combined = pd.concat([df_partial, df_full], ignore_index=True)
+
+    res_prefer_full = evaluate_walk_forward(df_combined, min_periods=6, max_smape=20.0)
+    assert res_prefer_full.n_periods == 6
+    assert res_prefer_full.is_validated is True
+
+
+def test_n_periods_6_mixed_horizons_and_spatial_service_integration(tmp_path):
+    db_path = tmp_path / "six_periods.duckdb"
+    h3_ids = _seed_duckdb_snapshots(db_path, n_periods=6, trend_slope=0.5)
+
+    summary = train_and_write_forecasts(db_path, min_periods=6, max_smape=20.0)
+    assert summary["rows_written"] == 40 * 3 * 3 * 2
+
+    with duckdb.connect(str(db_path), read_only=True) as con:
+        h3m_rows = con.execute(
+            """
+            SELECT is_validated, p10_value, p50_value, p90_value, n_periods
+            FROM cell_forecasts
+            WHERE category = 'coffee_shop' AND horizon_months = 3
+            """
+        ).fetchall()
+        assert len(h3m_rows) == 80
+        assert all(bool(r[0]) is True and r[1] is not None and r[2] is not None and r[3] is not None for r in h3m_rows)
+        assert all(int(r[4]) == 6 for r in h3m_rows)
+
+        h12m_rows = con.execute(
+            """
+            SELECT is_validated, p10_value, p50_value, p90_value, n_periods
+            FROM cell_forecasts
+            WHERE category = 'coffee_shop' AND horizon_months = 12
+            """
+        ).fetchall()
+        assert len(h12m_rows) == 80
+        assert all(bool(r[0]) is False for r in h12m_rows)
+        assert all(r[1] is None and r[2] is None and r[3] is None for r in h12m_rows)
+        assert all(int(r[4]) == 6 for r in h12m_rows)
+
+    svc = SpatialService(db_path)
+    try:
+        resp = svc.get_cell_forecast(h3_ids[0], "coffee_shop")
+        assert resp is not None
+        assert resp.forecast_available is True
+        assert len(resp.history) == 6
+        horizon_months = [h.horizon_months for h in resp.horizons]
+        assert 3 in horizon_months
+        assert 12 not in horizon_months
+        assert resp.validation is not None
+        assert resp.validation.n_periods == 6
+        assert "—" not in resp.reason
+    finally:
+        svc.close()

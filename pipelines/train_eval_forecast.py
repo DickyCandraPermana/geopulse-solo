@@ -384,14 +384,53 @@ def _fit_quantile_regressor(quantile: float, X: pd.DataFrame, y: np.ndarray) -> 
     return model
 
 
+def _select_homogeneous_cohort(df: pd.DataFrame, min_periods: int) -> pd.DataFrame:
+    """Select one homogeneous `source_completeness` cohort so partial and full snapshots never mix."""
+    if df is None or len(df) == 0 or "source_completeness" not in df.columns:
+        return df
+
+    completeness = (
+        df["source_completeness"]
+        .fillna("full")
+        .astype(str)
+        .str.strip()
+        .replace("", "full")
+    )
+    df_full = df[completeness == "full"].copy()
+    df_partial = df[completeness == "osm_only_partial"].copy()
+
+    if len(df_full) > 0:
+        _, n_full = _assign_period_index(df_full)
+        if n_full >= min_periods:
+            return df_full
+
+    if len(df_partial) > 0:
+        return df_partial
+
+    if len(df_full) > 0:
+        return df_full
+
+    best_group = df
+    best_periods = -1
+    for tag in sorted(completeness.unique()):
+        sub = df[completeness == tag].copy()
+        _, n_sub = _assign_period_index(sub)
+        if n_sub > best_periods:
+            best_periods = n_sub
+            best_group = sub
+    return best_group
+
+
 def evaluate_walk_forward(
     snapshots_df: pd.DataFrame,
     min_periods: int = 6,
     max_smape: float = 20.0,
     horizon_steps: int = 1,
+    *,
+    n_periods: int | None = None,
 ) -> ForecastValidationResult:
     """Run expanding-window walk-forward CV and enforce anti-fake validation thresholds."""
-    if snapshots_df is None or len(snapshots_df) == 0:
+    if snapshots_df is None:
         return ForecastValidationResult(
             is_validated=False,
             reason=f"Data historis belum cukup untuk proyeksi tervalidasi (Tersedia 0 dari minimal {min_periods} periode).",
@@ -409,32 +448,55 @@ def evaluate_walk_forward(
         panel_df = snapshots_df.copy()
         if "horizon_steps" in panel_df.columns and len(panel_df) > 0:
             horizon_steps = int(panel_df["horizon_steps"].iloc[0])
-        n_periods = int(panel_df["target_period_idx"].max()) + 1 if len(panel_df) > 0 else 0
+        if n_periods is not None:
+            resolved_periods = int(n_periods)
+        elif len(panel_df) > 0:
+            resolved_periods = int(panel_df["target_period_idx"].max()) + 1
+        else:
+            resolved_periods = 0
     else:
-        _, n_periods = _assign_period_index(snapshots_df)
-        if n_periods < min_periods:
+        if len(snapshots_df) == 0:
+            resolved_periods = 0 if n_periods is None else int(n_periods)
             return ForecastValidationResult(
                 is_validated=False,
                 reason=(
                     f"Data historis belum cukup untuk proyeksi tervalidasi "
-                    f"(Tersedia {n_periods} dari minimal {min_periods} periode)."
+                    f"(Tersedia {resolved_periods} dari minimal {min_periods} periode)."
                 ),
-                n_periods=n_periods,
+                n_periods=resolved_periods,
                 model_smape=0.0,
                 naive_smape=0.0,
                 directional_accuracy=0.0,
                 mae=0.0,
             )
-        panel_df = build_panel_features(snapshots_df, horizon_steps=horizon_steps)
+        cohort_df = _select_homogeneous_cohort(snapshots_df, min_periods=min_periods)
+        _, resolved_periods = _assign_period_index(cohort_df)
+        if n_periods is not None:
+            resolved_periods = int(n_periods)
+        if resolved_periods < min_periods:
+            return ForecastValidationResult(
+                is_validated=False,
+                reason=(
+                    f"Data historis belum cukup untuk proyeksi tervalidasi "
+                    f"(Tersedia {resolved_periods} dari minimal {min_periods} periode)."
+                ),
+                n_periods=resolved_periods,
+                model_smape=0.0,
+                naive_smape=0.0,
+                directional_accuracy=0.0,
+                mae=0.0,
+            )
+        panel_df = build_panel_features(cohort_df, horizon_steps=horizon_steps)
 
-    if n_periods < min_periods:
+    n_periods_val = resolved_periods
+    if n_periods_val < min_periods:
         return ForecastValidationResult(
             is_validated=False,
             reason=(
                 f"Data historis belum cukup untuk proyeksi tervalidasi "
-                f"(Tersedia {n_periods} dari minimal {min_periods} periode)."
+                f"(Tersedia {n_periods_val} dari minimal {min_periods} periode)."
             ),
-            n_periods=n_periods,
+            n_periods=n_periods_val,
             model_smape=0.0,
             naive_smape=0.0,
             directional_accuracy=0.0,
@@ -446,7 +508,7 @@ def evaluate_walk_forward(
     y_naive_all: list[np.ndarray] = []
 
     start_cutoff = max(2, horizon_steps)
-    end_cutoff = n_periods - 1 - horizon_steps
+    end_cutoff = n_periods_val - 1 - horizon_steps
     for cutoff in range(start_cutoff, end_cutoff + 1):
         train_df = panel_df[panel_df["target_period_idx"] <= cutoff]
         eval_df = panel_df[panel_df["feature_cutoff_idx"] == cutoff]
@@ -471,13 +533,14 @@ def evaluate_walk_forward(
         y_naive_all.append(y_curr)
 
     if not y_true_all:
+        horizon_months = HORIZON_STEPS_TO_MONTHS.get(horizon_steps, horizon_steps * 3)
         return ForecastValidationResult(
             is_validated=False,
             reason=(
-                f"Data historis belum cukup untuk validasi horizon {horizon_steps} langkah "
-                f"(Tersedia {n_periods} periode)."
+                f"Data historis belum cukup untuk uji akurasi proyeksi {horizon_months} bulan "
+                f"(Tersedia {n_periods_val} periode)."
             ),
-            n_periods=n_periods,
+            n_periods=n_periods_val,
             model_smape=0.0,
             naive_smape=0.0,
             directional_accuracy=0.0,
@@ -494,25 +557,25 @@ def evaluate_walk_forward(
     directional_accuracy = round(_compute_directional_accuracy(y_naive_vec, y_true_vec, y_hat_vec), 4)
 
     is_validated = bool(
-        n_periods >= min_periods
+        n_periods_val >= min_periods
         and model_smape <= max_smape
         and model_smape < naive_smape
     )
     if is_validated:
         reason = (
-            f"Tervalidasi walk-forward (SMAPE {model_smape:.2f}% vs baseline naif "
-            f"{naive_smape:.2f}%, {n_periods} periode)."
+            f"Uji akurasi historis tervalidasi (SMAPE {model_smape:.1f}% vs patokan tetap "
+            f"{naive_smape:.1f}%, {n_periods_val} periode)."
         )
     else:
         reason = (
-            f"Akurasi backtest belum memenuhi ambang validasi "
-            f"(SMAPE {model_smape:.2f}% vs baseline {naive_smape:.2f}%)."
+            f"Akurasi uji historis belum memenuhi ambang validasi "
+            f"(SMAPE {model_smape:.1f}% vs patokan tetap {naive_smape:.1f}%)."
         )
 
     return ForecastValidationResult(
         is_validated=is_validated,
         reason=reason,
-        n_periods=n_periods,
+        n_periods=n_periods_val,
         model_smape=model_smape,
         naive_smape=naive_smape,
         directional_accuracy=directional_accuracy,
@@ -533,10 +596,18 @@ def _load_snapshots_with_covariates(con: duckdb.DuckDBPyConnection) -> pd.DataFr
     joins: list[str] = []
 
     if has_snapshots:
+        snap_cols = {r[0] for r in con.execute("DESCRIBE snapshots").fetchall()}
         select_parts.append("COALESCE(s.snapshot_date, cs.snapshot_id) AS snapshot_date")
+        if "source_completeness" in snap_cols:
+            select_parts.append(
+                "COALESCE(NULLIF(TRIM(s.source_completeness), ''), 'full') AS source_completeness"
+            )
+        else:
+            select_parts.append("'full' AS source_completeness")
         joins.append("LEFT JOIN snapshots s ON s.snapshot_id = cs.snapshot_id")
     else:
         select_parts.append("cs.snapshot_id AS snapshot_date")
+        select_parts.append("'full' AS source_completeness")
 
     if has_h3_cells:
         h3_cols = {r[0] for r in con.execute("DESCRIBE h3_cells").fetchall()}
@@ -544,7 +615,7 @@ def _load_snapshots_with_covariates(con: duckdb.DuckDBPyConnection) -> pd.DataFr
         for col in STATIC_EXOG_FEATURES:
             if col in h3_cols and col not in cs_cols:
                 select_parts.append(f"COALESCE(hc.{col}, 0.0) AS {col}")
-        joins.append("LEFT JOIN h3_cells hc ON hc.h3_id = cs.h3_id")
+        joins.append("INNER JOIN h3_cells hc ON hc.h3_id = cs.h3_id")
 
     query = f"SELECT {', '.join(select_parts)} FROM cell_snapshots cs {' '.join(joins)}"
     return con.execute(query).df()
@@ -629,18 +700,24 @@ def train_and_write_forecasts(
         present_cats = [c for c in CATEGORIES if c in set(all_df["category"].astype(str))]
         for category in present_cats:
             df_cat = all_df[all_df["category"].astype(str) == category].copy()
-            latest_df = _build_latest_inference_features(df_cat, horizon_steps=1)
+            df_cohort = _select_homogeneous_cohort(df_cat, min_periods=min_periods)
+            if len(df_cohort) == 0:
+                continue
+            _, n_cohort_periods = _assign_period_index(df_cohort)
+            latest_df = _build_latest_inference_features(df_cohort, horizon_steps=1)
             if len(latest_df) == 0:
                 continue
             base_snapshot_id = str(latest_df.iloc[0]["snapshot_id"])
             latest_base_snapshot_id = base_snapshot_id
 
             for horizon_steps, horizon_months in HORIZON_STEPS_TO_MONTHS.items():
+                panel_df = build_panel_features(df_cohort, horizon_steps=horizon_steps)
                 val_res = evaluate_walk_forward(
-                    df_cat,
+                    panel_df,
                     min_periods=min_periods,
                     max_smape=max_smape,
                     horizon_steps=horizon_steps,
+                    n_periods=n_cohort_periods,
                 )
                 validation_summaries.append(
                     {
@@ -657,7 +734,6 @@ def train_and_write_forecasts(
                 )
 
                 if val_res.is_validated:
-                    panel_df = build_panel_features(df_cat, horizon_steps=horizon_steps)
                     X_train = panel_df[FEATURE_COLS]
                     y_train = panel_df["target_delta_future"].to_numpy(dtype=float)
                     X_latest = latest_df[FEATURE_COLS]

@@ -10,11 +10,13 @@ import httpx
 import pytest
 
 from pipelines.backfill_historical_snapshots import (
+    _normalize_overpass_elements,
+    _probe_osm_time_travel,
     fetch_osm_pois_at_date,
     main,
     probe_historical_sources,
 )
-from pipelines.build_duckdb_store import CATEGORIES
+from pipelines.build_duckdb_store import BUF_BBOX, CATEGORIES
 
 
 class FakeResponse:
@@ -294,3 +296,37 @@ def test_backfill_run_aggregates_cells_and_preserves_v1_tables(tmp_path, monkeyp
         assert out_of_city_count == 0
     finally:
         con.close()
+
+
+def test_backfill_empty_quarters_and_null_tag_names(monkeypatch):
+    def unexpected_http(*args, **kwargs):
+        raise AssertionError("HTTP should not be called when quarters is empty")
+
+    monkeypatch.setattr("httpx.post", unexpected_http)
+    monkeypatch.setattr("httpx.get", unexpected_http)
+    monkeypatch.setattr("httpx.head", unexpected_http)
+
+    osm_empty = _probe_osm_time_travel([], BUF_BBOX)
+    assert osm_empty["available"] is False
+    assert osm_empty["error"]
+
+    report_empty = probe_historical_sources(quarters=[])
+    assert report_empty["quarters"] == []
+    assert report_empty["available_historical_periods"] == []
+    assert report_empty["available_period_count"] == 0
+    assert report_empty["recommended_backfill_source"] == "none"
+    assert report_empty["sources"]["osm_overpass_time_travel"]["available"] is False
+
+    norm_df = _normalize_overpass_elements(
+        [
+            {
+                "type": "node",
+                "id": 42,
+                "lat": -7.5675,
+                "lon": 110.8180,
+                "tags": {"amenity": "cafe", "name": None, "building": None},
+            }
+        ]
+    )
+    assert len(norm_df) == 1
+    assert norm_df.iloc[0]["name"] == ""
