@@ -5,6 +5,7 @@ from __future__ import annotations
 import duckdb
 import h3
 import pandas as pd
+import pytest
 
 from backend.services.spatial import SpatialService
 from pipelines import build_duckdb_store
@@ -487,3 +488,101 @@ def test_parse_args_and_append_snapshot_cli_mode(tmp_path, monkeypatch):
             [h3_id],
         ).fetchone()[0]
         assert active_suit == 78.0
+
+
+def test_write_snapshot_history_tables_rolls_back_on_midflight_error(tmp_path):
+    db_path = tmp_path / "snap_rollback.duckdb"
+    lat, lon = -7.5675, 110.8180
+    h3_id = h3.latlng_to_cell(lat, lon, 9)
+
+    class FailingPoiInsertProxy:
+        def __init__(self, real_con):
+            self._con = real_con
+
+        def execute(self, query, *args, **kwargs):
+            if "INSERT INTO poi_snapshots" in query:
+                raise RuntimeError("simulated mid-flight I/O error")
+            return self._con.execute(query, *args, **kwargs)
+
+        def __getattr__(self, name):
+            return getattr(self._con, name)
+
+    con = duckdb.connect(str(db_path))
+    try:
+        write_snapshot_history_tables(
+            con,
+            snapshot_id="2026-11-18",
+            snapshot_date="2026-11-18",
+            cells_df=_sample_cells_df(h3_id, suit=65.0, target_count=1),
+            pois_df=_sample_pois_df(lat, lon, include_new_competitor=False),
+            overture_release="2026-11-18.0",
+        )
+        write_snapshot_history_tables(
+            con,
+            snapshot_id="2026-12-15",
+            snapshot_date="2026-12-15",
+            cells_df=_sample_cells_df(h3_id, suit=72.0, target_count=2),
+            pois_df=_sample_pois_df(lat, lon, include_new_competitor=True),
+            overture_release="2026-12-15.0",
+        )
+
+        # Re-run 2026-12-15 with modified values, failing mid-flight during poi_snapshots insert
+        with pytest.raises(RuntimeError, match="simulated mid-flight I/O error"):
+            write_snapshot_history_tables(
+                FailingPoiInsertProxy(con),
+                snapshot_id="2026-12-15",
+                snapshot_date="2026-12-15",
+                cells_df=_sample_cells_df(h3_id, suit=99.0, target_count=9),
+                pois_df=_sample_pois_df(lat, lon, include_new_competitor=False),
+                overture_release="2026-12-15-broken",
+            )
+
+        # Prior 2026-12-15 snapshot and 2026-11-18 snapshot must both remain completely intact
+        snap_rows = con.execute(
+            "SELECT snapshot_id, overture_release FROM snapshots ORDER BY snapshot_id"
+        ).fetchall()
+        assert snap_rows == [
+            ("2026-11-18", "2026-11-18.0"),
+            ("2026-12-15", "2026-12-15.0"),
+        ]
+        dec_cell = con.execute(
+            "SELECT suitability_score, target_count FROM cell_snapshots WHERE snapshot_id = '2026-12-15' AND h3_id = ?",
+            [h3_id],
+        ).fetchone()
+        assert dec_cell == (72.0, 2)
+        dec_poi_count = con.execute(
+            "SELECT COUNT(*) FROM poi_snapshots WHERE snapshot_id = '2026-12-15'"
+        ).fetchone()[0]
+        assert dec_poi_count == 4
+    finally:
+        con.close()
+
+
+def test_write_snapshot_history_tables_deduplicates_primary_keys(tmp_path):
+    db_path = tmp_path / "snap_dedup.duckdb"
+    lat, lon = -7.5675, 110.8180
+    h3_id = h3.latlng_to_cell(lat, lon, 9)
+
+    cells_dup = pd.concat(
+        [
+            _sample_cells_df(h3_id, suit=70.0, target_count=1),
+            _sample_cells_df(h3_id, suit=75.0, target_count=2),
+        ],
+        ignore_index=True,
+    )
+    pois_base = _sample_pois_df(lat, lon, include_new_competitor=False)
+    pois_dup = pd.concat([pois_base, pois_base.iloc[[0]]], ignore_index=True)
+
+    con = duckdb.connect(str(db_path))
+    try:
+        write_snapshot_history_tables(
+            con,
+            snapshot_id="2026-12-15",
+            snapshot_date="2026-12-15",
+            cells_df=cells_dup,
+            pois_df=pois_dup,
+        )
+        assert con.execute("SELECT COUNT(*) FROM cell_snapshots WHERE snapshot_id = '2026-12-15'").fetchone()[0] == 1
+        assert con.execute("SELECT COUNT(*) FROM poi_snapshots WHERE snapshot_id = '2026-12-15'").fetchone()[0] == 3
+    finally:
+        con.close()

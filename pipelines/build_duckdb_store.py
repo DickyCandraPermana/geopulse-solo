@@ -2124,7 +2124,7 @@ def _prepare_cell_snapshots_df(snapshot_id: str, cells_df: pd.DataFrame) -> pd.D
             df[icol] = 0
         df[icol] = pd.to_numeric(df[icol], errors="coerce").fillna(0).astype(int)
 
-    return df[cols]
+    return df[cols].drop_duplicates(subset=["h3_id", "category"], keep="last").reset_index(drop=True)
 
 
 def _prepare_poi_snapshots_df(snapshot_id: str, pois_df: pd.DataFrame) -> pd.DataFrame:
@@ -2171,7 +2171,7 @@ def _prepare_poi_snapshots_df(snapshot_id: str, pois_df: pd.DataFrame) -> pd.Dat
             df[scol] = ""
         df[scol] = df[scol].fillna("").astype(str)
 
-    return df[cols]
+    return df[cols].drop_duplicates(subset=["poi_id"], keep="last").reset_index(drop=True)
 
 
 def write_snapshot_history_tables(
@@ -2242,55 +2242,65 @@ def write_snapshot_history_tables(
     poi_snap_df = _prepare_poi_snapshots_df(snapshot_id, pois_df)
     created_at = datetime.now(timezone.utc).isoformat()
 
-    con.execute("DELETE FROM cell_snapshots WHERE snapshot_id = ?", [snapshot_id])
-    con.execute("DELETE FROM poi_snapshots WHERE snapshot_id = ?", [snapshot_id])
-    con.execute("DELETE FROM snapshots WHERE snapshot_id = ?", [snapshot_id])
+    con.execute("BEGIN TRANSACTION")
+    try:
+        con.execute("DELETE FROM cell_snapshots WHERE snapshot_id = ?", [snapshot_id])
+        con.execute("DELETE FROM poi_snapshots WHERE snapshot_id = ?", [snapshot_id])
+        con.execute("DELETE FROM snapshots WHERE snapshot_id = ?", [snapshot_id])
 
-    con.execute(
-        """
-        INSERT INTO snapshots (snapshot_id, snapshot_date, overture_release, fsq_release, osm_cutoff_date, created_at)
-        VALUES (?, ?, ?, ?, ?, ?)
-        """,
-        [snapshot_id, snapshot_date, overture_release, fsq_release, osm_cutoff_date, created_at],
-    )
+        con.execute(
+            """
+            INSERT INTO snapshots (snapshot_id, snapshot_date, overture_release, fsq_release, osm_cutoff_date, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            [snapshot_id, snapshot_date, overture_release, fsq_release, osm_cutoff_date, created_at],
+        )
 
-    if len(cell_snap_df) > 0:
-        con.register("_snap_cells_df", cell_snap_df)
-        try:
-            con.execute(
-                """
-                INSERT INTO cell_snapshots (
-                    snapshot_id, h3_id, category, suitability_score, cannibalization_risk,
-                    post_entry_market_share, net_feasibility, target_count, comp_count_1km_lto,
-                    demand_pull_2km, non_target_pois, kos_dorm_count, viirs_ntl
+        if len(cell_snap_df) > 0:
+            con.register("_snap_cells_df", cell_snap_df)
+            try:
+                con.execute(
+                    """
+                    INSERT INTO cell_snapshots (
+                        snapshot_id, h3_id, category, suitability_score, cannibalization_risk,
+                        post_entry_market_share, net_feasibility, target_count, comp_count_1km_lto,
+                        demand_pull_2km, non_target_pois, kos_dorm_count, viirs_ntl
+                    )
+                    SELECT
+                        snapshot_id, h3_id, category, suitability_score, cannibalization_risk,
+                        post_entry_market_share, net_feasibility, target_count, comp_count_1km_lto,
+                        demand_pull_2km, non_target_pois, kos_dorm_count, viirs_ntl
+                    FROM _snap_cells_df
+                    """
                 )
-                SELECT
-                    snapshot_id, h3_id, category, suitability_score, cannibalization_risk,
-                    post_entry_market_share, net_feasibility, target_count, comp_count_1km_lto,
-                    demand_pull_2km, non_target_pois, kos_dorm_count, viirs_ntl
-                FROM _snap_cells_df
-                """
-            )
-        finally:
-            con.unregister("_snap_cells_df")
+            finally:
+                con.unregister("_snap_cells_df")
 
-    if len(poi_snap_df) > 0:
-        con.register("_snap_pois_df", poi_snap_df)
-        try:
-            con.execute(
-                """
-                INSERT INTO poi_snapshots (
-                    snapshot_id, poi_id, h3_id, name, basic_category, taxonomy_primary,
-                    category_tags, demand_group, confidence, lat, lon, source
+        if len(poi_snap_df) > 0:
+            con.register("_snap_pois_df", poi_snap_df)
+            try:
+                con.execute(
+                    """
+                    INSERT INTO poi_snapshots (
+                        snapshot_id, poi_id, h3_id, name, basic_category, taxonomy_primary,
+                        category_tags, demand_group, confidence, lat, lon, source
+                    )
+                    SELECT
+                        snapshot_id, poi_id, h3_id, name, basic_category, taxonomy_primary,
+                        category_tags, demand_group, confidence, lat, lon, source
+                    FROM _snap_pois_df
+                    """
                 )
-                SELECT
-                    snapshot_id, poi_id, h3_id, name, basic_category, taxonomy_primary,
-                    category_tags, demand_group, confidence, lat, lon, source
-                FROM _snap_pois_df
-                """
-            )
-        finally:
-            con.unregister("_snap_pois_df")
+            finally:
+                con.unregister("_snap_pois_df")
+
+        con.execute("COMMIT")
+    except Exception:
+        try:
+            con.execute("ROLLBACK")
+        except Exception:
+            pass
+        raise
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
