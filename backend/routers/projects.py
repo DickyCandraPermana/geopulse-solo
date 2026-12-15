@@ -62,6 +62,7 @@ def compute_rent_benchmark(
     return {
         "monthly_rent_idr": monthly_rent_idr,
         "rent_per_sqm_year": rent_per_sqm_year,
+        "perwali_nsr_jt": perwali_nsr_jt,
         "rent_vs_nsr_ratio": rent_vs_nsr_ratio,
     }
 
@@ -113,7 +114,7 @@ def _serialize_location(
         opened_at=location.opened_at,
         is_monitored=monitored is not None,
         monitored_location_id=monitored.id if monitored is not None else None,
-        perwali_nsr_jt=perwali_nsr_jt,
+        perwali_nsr_jt=benchmark["perwali_nsr_jt"],
         monthly_rent_idr=benchmark["monthly_rent_idr"],
         rent_per_sqm_year=benchmark["rent_per_sqm_year"],
         rent_vs_nsr_ratio=benchmark["rent_vs_nsr_ratio"],

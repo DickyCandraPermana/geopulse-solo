@@ -310,3 +310,31 @@ def test_candidate_location_patch_delete_scoping_and_rent_math(app_client, auth_
     assert deleted.status_code == 204
     assert client_a.delete(f"/api/v1/projects/{pid}/locations/{loc_0['id']}").status_code == 404
     assert client_a.get(f"/api/v1/projects/{pid}").json()["location_count"] == 1
+
+
+def test_compute_rent_benchmark_returns_all_four_keys():
+    from backend.routers.projects import compute_rent_benchmark
+
+    full = compute_rent_benchmark(48_000_000, 60.0, 4.4)
+    assert full == {
+        "monthly_rent_idr": 4_000_000,
+        "rent_per_sqm_year": 800_000.0,
+        "perwali_nsr_jt": 4.4,
+        "rent_vs_nsr_ratio": 0.18,
+    }
+
+    partial = compute_rent_benchmark(36_000_000, None, 3.0)
+    assert partial == {
+        "monthly_rent_idr": 3_000_000,
+        "rent_per_sqm_year": None,
+        "perwali_nsr_jt": 3.0,
+        "rent_vs_nsr_ratio": None,
+    }
+
+    empty = compute_rent_benchmark(None, None, None)
+    assert empty == {
+        "monthly_rent_idr": None,
+        "rent_per_sqm_year": None,
+        "perwali_nsr_jt": None,
+        "rent_vs_nsr_ratio": None,
+    }
