@@ -9,6 +9,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 from typing import Any
 
 from sqlalchemy import select
@@ -64,6 +65,47 @@ def _resolve_snapshot_pair(
         return prev, to_snapshot_id
 
     return None, to_snapshot_id
+
+
+_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}")
+
+
+def _resolve_snapshot_index(
+    snapshot_ref: str | None,
+    snapshots: list[dict[str, str]],
+) -> int | None:
+    if not snapshot_ref:
+        return None
+    for idx, snap in enumerate(snapshots):
+        if str(snap.get("snapshot_id") or "") == snapshot_ref:
+            return idx
+    if len(snapshot_ref) >= 10:
+        date_prefix = snapshot_ref[:10]
+        for idx, snap in enumerate(snapshots):
+            if (
+                str(snap.get("snapshot_id") or "") == date_prefix
+                or str(snap.get("snapshot_date") or "") == date_prefix
+            ):
+                return idx
+    return None
+
+
+def _is_baseline_at_or_after_target(
+    baseline_snapshot_id: str | None,
+    snapshots: list[dict[str, str]],
+    to_idx: int,
+) -> bool:
+    if not baseline_snapshot_id:
+        return False
+    baseline_idx = _resolve_snapshot_index(baseline_snapshot_id, snapshots)
+    if baseline_idx is not None:
+        return baseline_idx >= to_idx
+    if _ISO_DATE_RE.match(baseline_snapshot_id):
+        to_snap = snapshots[to_idx]
+        to_date = str(to_snap.get("snapshot_date") or to_snap.get("snapshot_id") or "")
+        if _ISO_DATE_RE.match(to_date):
+            return baseline_snapshot_id[:10] >= to_date[:10]
+    return False
 
 
 def _serialize_poi_summary(poi: dict[str, Any], center_lat: float, center_lon: float) -> dict[str, Any]:
@@ -137,11 +179,15 @@ def _format_digest_email(user_name: str, entries: list[dict[str, Any]]) -> tuple
 def _generate_phase1_alerts(
     db_session: Session,
     spatial_service: SpatialService,
+    snapshots: list[dict[str, str]],
     from_snapshot_id: str,
     to_snapshot_id: str,
 ) -> tuple[int, int]:
     monitors_checked = 0
     alerts_created = 0
+    to_idx = next(
+        idx for idx, snap in enumerate(snapshots) if str(snap.get("snapshot_id") or "") == to_snapshot_id
+    )
 
     active_monitors = db_session.scalars(
         select(MonitoredLocation)
@@ -150,6 +196,9 @@ def _generate_phase1_alerts(
     ).all()
 
     for monitor in active_monitors:
+        if _is_baseline_at_or_after_target(monitor.baseline_snapshot_id, snapshots, to_idx):
+            continue
+
         monitors_checked += 1
 
         existing = db_session.scalar(
@@ -188,7 +237,13 @@ def _generate_phase1_alerts(
         override_rows = db_session.scalars(
             select(PoiUserOverride).where(PoiUserOverride.monitored_location_id == monitor.id)
         ).all()
-        override_map = {row.poi_id: row.override_status for row in override_rows}
+        override_map = {str(row.poi_id): row.override_status for row in override_rows}
+        curr_override_map = dict(override_map)
+        for prev_poi, curr_poi, _, _ in diff.matched_pairs:
+            prev_id = str(prev_poi.get("poi_id") or "")
+            curr_id = str(curr_poi.get("poi_id") or "")
+            if prev_id in override_map and curr_id and curr_id not in curr_override_map:
+                curr_override_map[curr_id] = override_map[prev_id]
 
         prev_share = compute_effective_market_share(
             monitor.lat,
@@ -201,7 +256,7 @@ def _generate_phase1_alerts(
             monitor.lat,
             monitor.lon,
             curr_comp,
-            overrides=override_map,
+            overrides=curr_override_map,
             radius_m=monitor.radius_m,
         )
         share_delta_pct = round(curr_share - prev_share, 2)
@@ -334,6 +389,7 @@ def run_radar_diff_cycle(
         monitors_checked, alerts_created = _generate_phase1_alerts(
             db_session,
             spatial_service,
+            snapshots,
             from_snapshot_id,
             resolved_to,
         )

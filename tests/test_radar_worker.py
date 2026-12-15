@@ -446,6 +446,162 @@ def test_radar_worker_single_snapshot_and_explicit_target_snapshot(db_session, m
     assert targeted_summary.emails_sent == 1
 
 
+def test_radar_worker_skips_monitors_baselined_at_or_after_target_snapshot(db_session, mock_spatial_two_snapshots):
+    """Monitors baselined at T2 (exact or ISO date prefix) must not emit pre-baseline alerts for T1 -> T2."""
+    u_t1 = _create_user(db_session, email="base_t1@solo.id")
+    u_t2 = _create_user(db_session, email="base_t2@solo.id")
+    u_t2_iso = _create_user(db_session, email="base_t2_iso@solo.id")
+
+    mon_t1 = _create_monitor(db_session, u_t1, label="Gerai T1", baseline_snapshot_id="2026-11-18")
+    mon_t2 = _create_monitor(db_session, u_t2, label="Gerai Baru T2", baseline_snapshot_id="2026-12-15")
+    mon_t2_iso = _create_monitor(
+        db_session,
+        u_t2_iso,
+        label="Gerai Baru T2 ISO",
+        baseline_snapshot_id="2026-12-15T09:30:00+00:00",
+    )
+
+    mailer = _RecordingMailer()
+    summary = run_radar_diff_cycle(db_session, mock_spatial_two_snapshots, mailer)
+    assert summary.alerts_created == 1
+    assert summary.emails_sent == 1
+    assert [m["to_email"] for m in mailer.sent] == ["base_t1@solo.id"]
+
+    assert db_session.scalar(select(RadarAlert).where(RadarAlert.monitored_location_id == mon_t1.id)) is not None
+    assert db_session.scalar(select(RadarAlert).where(RadarAlert.monitored_location_id == mon_t2.id)) is None
+    assert db_session.scalar(select(RadarAlert).where(RadarAlert.monitored_location_id == mon_t2_iso.id)) is None
+
+    db_session.refresh(mon_t2)
+    db_session.refresh(mon_t2_iso)
+    assert mon_t2.last_checked_snapshot_id is None
+    assert mon_t2_iso.last_checked_snapshot_id is None
+
+    # Once T3 arrives with a new competitor, the T2-baselined monitor does receive an alert for T2 -> T3
+    c3_lat, c3_lon = _lat_lon_north(90.0)
+    t3_pois = [
+        *mock_spatial_two_snapshots._pois_by_snapshot["2026-12-15"],
+        {
+            "poi_id": "comp-3",
+            "name": "Kopi Ketiga",
+            "role": "COMPETITOR",
+            "sub_category": "coffee_shop",
+            "lat": c3_lat,
+            "lon": c3_lon,
+            "distance_m": 90.0,
+        },
+    ]
+    three_snaps = _MockSpatialService(
+        snapshots=[
+            {"snapshot_id": "2026-11-18", "snapshot_date": "2026-11-18"},
+            {"snapshot_id": "2026-12-15", "snapshot_date": "2026-12-15"},
+            {"snapshot_id": "2027-01-15", "snapshot_date": "2027-01-15"},
+        ],
+        pois_by_snapshot={
+            **mock_spatial_two_snapshots._pois_by_snapshot,
+            "2027-01-15": t3_pois,
+        },
+    )
+    mailer_t3 = _RecordingMailer()
+    summary_t3 = run_radar_diff_cycle(db_session, three_snaps, mailer_t3)
+    assert summary_t3.alerts_created == 3
+    assert summary_t3.emails_sent == 3
+    assert db_session.scalar(select(RadarAlert).where(RadarAlert.monitored_location_id == mon_t2.id)) is not None
+    assert db_session.scalar(select(RadarAlert).where(RadarAlert.monitored_location_id == mon_t2_iso.id)) is not None
+
+
+def test_radar_worker_propagates_override_across_fuzzy_matched_poi_id_rotation(db_session):
+    """Closed override on comp-1 must carry over to fuzzy-matched comp-1-v2 so share_delta stays 0."""
+    c1_lat, c1_lon = _lat_lon_north(120.0)
+    c1_v2_lat, c1_v2_lon = _lat_lon_north(125.0)
+    spatial = _MockSpatialService(
+        snapshots=[
+            {"snapshot_id": "2026-11-18", "snapshot_date": "2026-11-18"},
+            {"snapshot_id": "2026-12-15", "snapshot_date": "2026-12-15"},
+        ],
+        pois_by_snapshot={
+            "2026-11-18": [
+                {
+                    "poi_id": "comp-1",
+                    "name": "Kopi Lama",
+                    "role": "COMPETITOR",
+                    "sub_category": "coffee_shop",
+                    "lat": c1_lat,
+                    "lon": c1_lon,
+                    "distance_m": 120.0,
+                }
+            ],
+            "2026-12-15": [
+                {
+                    "poi_id": "comp-1-v2",
+                    "name": "Kopi Lama!",
+                    "role": "COMPETITOR",
+                    "sub_category": "coffee_shop",
+                    "lat": c1_v2_lat,
+                    "lon": c1_v2_lon,
+                    "distance_m": 125.0,
+                }
+            ],
+        },
+    )
+
+    user_closed = _create_user(db_session, email="rot_closed@solo.id")
+    mon_closed = _create_monitor(
+        db_session,
+        user_closed,
+        label="Override Rotasi",
+        min_share_drop_pct=2.0,
+        baseline_snapshot_id="2026-11-18",
+    )
+    db_session.add(
+        PoiUserOverride(
+            monitored_location_id=mon_closed.id,
+            poi_id="comp-1",
+            override_status="closed",
+            note="Sudah tutup di T1",
+        )
+    )
+
+    # Explicit override on curr_id ("verified") must win over propagated baseline "closed"
+    user_reopened = _create_user(db_session, email="rot_reopen@solo.id")
+    mon_reopened = _create_monitor(
+        db_session,
+        user_reopened,
+        label="Override Buka Lagi",
+        min_share_drop_pct=2.0,
+        baseline_snapshot_id="2026-11-18",
+    )
+    db_session.add(
+        PoiUserOverride(
+            monitored_location_id=mon_reopened.id,
+            poi_id="comp-1",
+            override_status="closed",
+        )
+    )
+    db_session.add(
+        PoiUserOverride(
+            monitored_location_id=mon_reopened.id,
+            poi_id="comp-1-v2",
+            override_status="verified",
+        )
+    )
+    db_session.commit()
+
+    mailer = _RecordingMailer()
+    summary = run_radar_diff_cycle(db_session, spatial, mailer)
+
+    # mon_closed sees 0% share delta and 0 new competitors -> 0 alerts
+    assert db_session.scalar(select(RadarAlert).where(RadarAlert.monitored_location_id == mon_closed.id)) is None
+    # mon_reopened explicitly marked comp-1-v2 verified -> share drops from 100% -> 1 alert
+    reopened_alert = db_session.scalar(
+        select(RadarAlert).where(RadarAlert.monitored_location_id == mon_reopened.id)
+    )
+    assert reopened_alert is not None
+    assert reopened_alert.share_delta_pct <= -2.0
+    assert summary.alerts_created == 1
+    assert summary.emails_sent == 1
+    assert [m["to_email"] for m in mailer.sent] == ["rot_reopen@solo.id"]
+
+
 def test_email_mailer_resend_smtp_and_dev_fallback(monkeypatch, caplog):
     mailer = EmailMailer()
     assert isinstance(mailer, Mailer)
