@@ -1015,7 +1015,7 @@ class SpatialService:
                 ).fetchall()
 
         grouped: dict[int, dict[str, dict]] = {}
-        first_fc_reason = ""
+        unvalidated_reason = ""
         for (
             horizon_months,
             metric_name,
@@ -1031,8 +1031,8 @@ class SpatialService:
             reason,
         ) in fc_rows:
             reason_txt = str(reason or "").strip()
-            if not first_fc_reason and reason_txt:
-                first_fc_reason = reason_txt
+            if not bool(is_validated) and not unvalidated_reason and reason_txt:
+                unvalidated_reason = reason_txt
             if horizon_months is None:
                 continue
             h_key = int(horizon_months)
@@ -1074,8 +1074,19 @@ class SpatialService:
                 tc["naive_smape"],
                 tc["directional_accuracy"],
                 tc["n_periods"],
+                sh["backtest_smape"],
+                sh["naive_smape"],
+                sh["directional_accuracy"],
+                sh["n_periods"],
             )
             if not all(_is_finite_number(v) for v in val_metrics):
+                continue
+            if not all(
+                int(m["n_periods"]) >= 6
+                and float(m["backtest_smape"]) <= 20.0
+                and float(m["backtest_smape"]) < float(m["naive_smape"])
+                for m in (tc, sh)
+            ):
                 continue
 
             horizons.append(
@@ -1110,11 +1121,18 @@ class SpatialService:
                 ),
             )
 
-        fallback_reason = (
-            first_fc_reason
-            if first_fc_reason
-            else f"Data historis belum cukup untuk proyeksi tervalidasi (Tersedia {len(history)} dari minimal 6 periode)."
-        )
+        if unvalidated_reason:
+            fallback_reason = unvalidated_reason
+        elif fc_rows:
+            fallback_reason = (
+                f"Proyeksi belum memenuhi syarat validasi untuk ditampilkan "
+                f"(tersedia {len(history)} periode historis)."
+            )
+        else:
+            fallback_reason = (
+                f"Data historis belum cukup untuk proyeksi tervalidasi "
+                f"(Tersedia {len(history)} dari minimal 6 periode)."
+            )
         return ForecastResponse(
             h3_id=h3_id,
             category=category,

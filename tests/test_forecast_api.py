@@ -234,6 +234,84 @@ def test_forecast_endpoint_filters_mixed_and_nan_horizons_safely(tmp_path, monke
         tmp_service.close()
 
 
+def test_forecast_endpoint_enforces_validation_thresholds_and_honest_reason(tmp_path, monkeypatch):
+    tmp_db = tmp_path / "threshold_gate.duckdb"
+    h3_ids = _build_temp_forecast_db(tmp_db, n_periods=4, trend_slope=0.3, categories=("coffee_shop",))
+    cell_short_periods = h3_ids[0]
+    cell_high_smape = h3_ids[1]
+    cell_worse_than_naive = h3_ids[2]
+    cell_nan_with_validated_reason = h3_ids[3]
+    cell_sh_nan_metric = h3_ids[4]
+
+    with duckdb.connect(str(tmp_db)) as con:
+        con.execute(
+            """
+            CREATE TABLE cell_forecasts (
+                forecast_run_id VARCHAR,
+                base_snapshot_id VARCHAR,
+                h3_id VARCHAR,
+                category VARCHAR,
+                horizon_months INTEGER,
+                metric_name VARCHAR,
+                p10_value DOUBLE,
+                p50_value DOUBLE,
+                p90_value DOUBLE,
+                model_name VARCHAR,
+                backtest_smape DOUBLE,
+                naive_smape DOUBLE,
+                directional_accuracy DOUBLE,
+                n_periods INTEGER,
+                is_validated BOOLEAN,
+                reason VARCHAR
+            )
+            """
+        )
+        rows = [
+            # 1. is_validated=True but n_periods=4 (< 6)
+            ("fc_gate", "2024-10-01", cell_short_periods, "coffee_shop", 3, "target_count", 3.0, 4.0, 5.0, "HistGBR-Panel-Quantile", 8.0, 14.0, 0.8, 4, True, "Tervalidasi walk-forward."),
+            ("fc_gate", "2024-10-01", cell_short_periods, "coffee_shop", 3, "post_entry_market_share", 20.0, 25.0, 30.0, "HistGBR-Panel-Quantile", 8.0, 14.0, 0.8, 4, True, "Tervalidasi walk-forward."),
+            # 2. is_validated=True but backtest_smape=25.0 (> 20.0)
+            ("fc_gate", "2024-10-01", cell_high_smape, "coffee_shop", 3, "target_count", 3.0, 4.0, 5.0, "HistGBR-Panel-Quantile", 25.0, 30.0, 0.7, 8, True, "Tervalidasi walk-forward."),
+            ("fc_gate", "2024-10-01", cell_high_smape, "coffee_shop", 3, "post_entry_market_share", 20.0, 25.0, 30.0, "HistGBR-Panel-Quantile", 25.0, 30.0, 0.7, 8, True, "Tervalidasi walk-forward."),
+            # 3. is_validated=True but backtest_smape >= naive_smape
+            ("fc_gate", "2024-10-01", cell_worse_than_naive, "coffee_shop", 3, "target_count", 3.0, 4.0, 5.0, "HistGBR-Panel-Quantile", 15.0, 12.0, 0.6, 8, True, "Tervalidasi walk-forward."),
+            ("fc_gate", "2024-10-01", cell_worse_than_naive, "coffee_shop", 3, "post_entry_market_share", 20.0, 25.0, 30.0, "HistGBR-Panel-Quantile", 15.0, 12.0, 0.6, 8, True, "Tervalidasi walk-forward."),
+            # 4. is_validated=True with NaN quantile and "Tervalidasi..." reason
+            ("fc_gate", "2024-10-01", cell_nan_with_validated_reason, "coffee_shop", 3, "target_count", 3.0, float("nan"), 5.0, "HistGBR-Panel-Quantile", 9.0, 14.0, 0.8, 8, True, "Tervalidasi walk-forward."),
+            ("fc_gate", "2024-10-01", cell_nan_with_validated_reason, "coffee_shop", 3, "post_entry_market_share", 20.0, 25.0, 30.0, "HistGBR-Panel-Quantile", 9.0, 14.0, 0.8, 8, True, "Tervalidasi walk-forward."),
+            # 5. is_validated=True with NaN validation metric on post_entry_market_share row
+            ("fc_gate", "2024-10-01", cell_sh_nan_metric, "coffee_shop", 3, "target_count", 3.0, 4.0, 5.0, "HistGBR-Panel-Quantile", 9.0, 14.0, 0.8, 8, True, "Tervalidasi walk-forward."),
+            ("fc_gate", "2024-10-01", cell_sh_nan_metric, "coffee_shop", 3, "post_entry_market_share", 20.0, 25.0, 30.0, "HistGBR-Panel-Quantile", float("nan"), 14.0, 0.8, 8, True, "Tervalidasi walk-forward."),
+        ]
+        con.executemany(
+            "INSERT INTO cell_forecasts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            rows,
+        )
+
+    tmp_service = SpatialService(tmp_db)
+    monkeypatch.setattr(main_module, "service", tmp_service)
+    try:
+        with TestClient(main_module.app) as client:
+            for cell_id in (
+                cell_short_periods,
+                cell_high_smape,
+                cell_worse_than_naive,
+                cell_nan_with_validated_reason,
+                cell_sh_nan_metric,
+            ):
+                resp = client.get(f"/api/v1/forecast/{cell_id}?category=coffee_shop")
+                assert resp.status_code == 200
+                body = resp.json()
+                assert body["forecast_available"] is False
+                assert body["horizons"] == []
+                assert body["validation"] is None
+                assert len(body["reason"]) > 0
+                assert "tervalidasi" not in body["reason"].lower()
+                assert "—" not in body["reason"]
+    finally:
+        tmp_service.close()
+
+
 def test_forecast_unknown_cell_returns_404():
     with TestClient(main_module.app) as client:
         assert client.get("/api/v1/forecast/89invalid?category=coffee_shop").status_code == 404
