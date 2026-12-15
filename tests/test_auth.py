@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import smtplib
 
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.testclient import TestClient
+import httpx
 from sqlalchemy import select
 
 from backend.auth import get_current_user, get_optional_user, hash_token
@@ -215,3 +217,90 @@ def test_refresh_cookie_security_flags_and_ephemeral_jwt_fallback(app_client, mo
     )
     assert me.status_code == 200
     assert me.json()["email"] == "ephem@solo.id"
+
+
+def test_google_oauth_requires_configured_client_id_and_matching_aud(app_client, monkeypatch):
+    monkeypatch.delenv("GOOGLE_CLIENT_ID", raising=False)
+    unconfigured = app_client.post("/api/v1/auth/google", json={"id_token": "some-google-token"})
+    assert unconfigured.status_code == 503
+
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "lokapas-client-id.apps.googleusercontent.com")
+
+    class _FakeResp:
+        def __init__(self, status_code: int, payload: dict):
+            self.status_code = status_code
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    monkeypatch.setattr(
+        "backend.routers.auth.httpx.get",
+        lambda *args, **kwargs: _FakeResp(
+            200,
+            {
+                "sub": "google-sub-999",
+                "email": "aud@solo.id",
+                "email_verified": "true",
+                "aud": "other-third-party-client-id",
+            },
+        ),
+    )
+    wrong_aud = app_client.post("/api/v1/auth/google", json={"id_token": "some-google-token"})
+    assert wrong_aud.status_code == 401
+
+    monkeypatch.setattr(
+        "backend.routers.auth.httpx.get",
+        lambda *args, **kwargs: _FakeResp(
+            200,
+            {
+                "sub": "google-sub-999",
+                "email": "aud@solo.id",
+                "name": "Aud Verified",
+                "email_verified": "true",
+                "aud": "lokapas-client-id.apps.googleusercontent.com",
+            },
+        ),
+    )
+    ok = app_client.post("/api/v1/auth/google", json={"id_token": "some-google-token"})
+    assert ok.status_code == 200
+    assert ok.json()["user"]["email"] == "aud@solo.id"
+
+
+def test_magic_link_email_transport_errors_return_502_503_and_rollback(app_client, monkeypatch):
+    # 1. Resend HTTP transport failure -> 503 and no orphaned token in DB
+    monkeypatch.setenv("RESEND_API_KEY", "re_test_key")
+    monkeypatch.delenv("SMTP_HOST", raising=False)
+
+    def _raise_httpx(*args, **kwargs):
+        raise httpx.ConnectError("network down")
+
+    monkeypatch.setattr("backend.routers.auth.httpx.post", _raise_httpx)
+    resend_err = app_client.post("/api/v1/auth/magic-link", json={"email": "resend-fail@solo.id"})
+    assert resend_err.status_code == 503
+
+    # 2. Invalid SMTP_PORT -> 503
+    monkeypatch.delenv("RESEND_API_KEY", raising=False)
+    monkeypatch.setenv("SMTP_HOST", "smtp.example.com")
+    monkeypatch.setenv("SMTP_PORT", "not-a-port")
+    port_err = app_client.post("/api/v1/auth/magic-link", json={"email": "smtp-port-fail@solo.id"})
+    assert port_err.status_code == 503
+
+    # 3. SMTPException -> 502
+    monkeypatch.setenv("SMTP_PORT", "587")
+
+    def _raise_smtp(*args, **kwargs):
+        raise smtplib.SMTPConnectError(421, "Service not available")
+
+    monkeypatch.setattr("backend.routers.auth.smtplib.SMTP", _raise_smtp)
+    smtp_err = app_client.post("/api/v1/auth/magic-link", json={"email": "smtp-fail@solo.id"})
+    assert smtp_err.status_code == 502
+
+    # Verify failed deliveries did not leave orphaned MagicLinkToken rows
+    db_gen = app_client.app.dependency_overrides[get_db]()
+    db = next(db_gen)
+    try:
+        for addr in ("resend-fail@solo.id", "smtp-port-fail@solo.id", "smtp-fail@solo.id"):
+            assert db.scalar(select(MagicLinkToken).where(MagicLinkToken.email == addr)) is None
+    finally:
+        db_gen.close()

@@ -76,17 +76,24 @@ def send_magic_link_email(email: str, token: str) -> None:
     resend_api_key = os.getenv("RESEND_API_KEY", "").strip()
     from_email = os.getenv("EMAIL_FROM", "LokaPas <noreply@lokapas.thearinazs.my.id>").strip()
     if resend_api_key:
-        resp = httpx.post(
-            "https://api.resend.com/emails",
-            headers={"Authorization": f"Bearer {resend_api_key}"},
-            json={
-                "from": from_email,
-                "to": [email],
-                "subject": subject,
-                "text": body,
-            },
-            timeout=5.0,
-        )
+        try:
+            resp = httpx.post(
+                "https://api.resend.com/emails",
+                headers={"Authorization": f"Bearer {resend_api_key}"},
+                json={
+                    "from": from_email,
+                    "to": [email],
+                    "subject": subject,
+                    "text": body,
+                },
+                timeout=5.0,
+            )
+        except httpx.HTTPError as exc:
+            logger.error("Transport error sending magic-link email via Resend: %s", exc)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Layanan email tautan masuk tidak dapat dijangkau.",
+            ) from exc
         if resp.status_code >= 400:
             logger.error("Failed to send magic-link email via Resend (status=%s)", resp.status_code)
             raise HTTPException(
@@ -97,7 +104,16 @@ def send_magic_link_email(email: str, token: str) -> None:
 
     smtp_host = os.getenv("SMTP_HOST", "").strip()
     if smtp_host:
-        smtp_port = int(os.getenv("SMTP_PORT", "587"))
+        raw_port = os.getenv("SMTP_PORT", "587").strip()
+        try:
+            smtp_port = int(raw_port)
+        except ValueError as exc:
+            logger.error("Invalid SMTP_PORT configuration: %r", raw_port)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Konfigurasi layanan email tidak valid.",
+            ) from exc
+
         smtp_user = os.getenv("SMTP_USER", "").strip()
         smtp_password = os.getenv("SMTP_PASSWORD", "").strip()
         msg = EmailMessage()
@@ -105,12 +121,19 @@ def send_magic_link_email(email: str, token: str) -> None:
         msg["From"] = from_email
         msg["To"] = email
         msg.set_content(body)
-        with smtplib.SMTP(smtp_host, smtp_port, timeout=10) as client:
-            if os.getenv("SMTP_STARTTLS", "true").strip().lower() in {"1", "true", "yes"}:
-                client.starttls()
-            if smtp_user and smtp_password:
-                client.login(smtp_user, smtp_password)
-            client.send_message(msg)
+        try:
+            with smtplib.SMTP(smtp_host, smtp_port, timeout=10) as client:
+                if os.getenv("SMTP_STARTTLS", "true").strip().lower() in {"1", "true", "yes"}:
+                    client.starttls()
+                if smtp_user and smtp_password:
+                    client.login(smtp_user, smtp_password)
+                client.send_message(msg)
+        except (smtplib.SMTPException, OSError) as exc:
+            logger.error("Transport error sending magic-link email via SMTP: %s", exc)
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Gagal mengirim email tautan masuk.",
+            ) from exc
         return
 
     logger.info("Magic link generated for %s (no email provider configured; skipping delivery).", email)
@@ -118,6 +141,13 @@ def send_magic_link_email(email: str, token: str) -> None:
 
 def verify_google_id_token(id_token: str) -> dict[str, Any]:
     """Verify a Google OAuth ID token against Google's tokeninfo endpoint."""
+    expected_aud = os.getenv("GOOGLE_CLIENT_ID", "").strip()
+    if not expected_aud:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Google OAuth belum dikonfigurasi pada server.",
+        )
+
     try:
         resp = httpx.get(
             "https://oauth2.googleapis.com/tokeninfo",
@@ -144,8 +174,7 @@ def verify_google_id_token(id_token: str) -> dict[str, Any]:
             detail="Klaim akun Google tidak lengkap atau email belum terverifikasi.",
         )
 
-    expected_aud = os.getenv("GOOGLE_CLIENT_ID", "").strip()
-    if expected_aud and claims.get("aud") != expected_aud:
+    if claims.get("aud") != expected_aud:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Audience token Google tidak sesuai.",
@@ -211,9 +240,13 @@ def request_magic_link(
         expires_at=datetime.now(timezone.utc) + timedelta(minutes=MAGIC_LINK_EXPIRE_MINUTES),
     )
     db.add(record)
+    db.flush()
+    try:
+        send_magic_link_email(payload.email, raw_token)
+    except Exception:
+        db.rollback()
+        raise
     db.commit()
-
-    send_magic_link_email(payload.email, raw_token)
     return MagicLinkRequestResponse(
         status="sent",
         message="Tautan masuk telah dikirim ke email Anda.",
