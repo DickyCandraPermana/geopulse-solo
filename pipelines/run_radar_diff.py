@@ -242,8 +242,34 @@ def _generate_phase1_alerts(
         for prev_poi, curr_poi, _, _ in diff.matched_pairs:
             prev_id = str(prev_poi.get("poi_id") or "")
             curr_id = str(curr_poi.get("poi_id") or "")
-            if prev_id in override_map and curr_id and curr_id not in curr_override_map:
-                curr_override_map[curr_id] = override_map[prev_id]
+            if (
+                prev_id in override_map
+                and curr_id
+                and curr_id != prev_id
+                and curr_id not in curr_override_map
+            ):
+                propagated_status = override_map[prev_id]
+                try:
+                    with db_session.begin_nested():
+                        db_session.add(
+                            PoiUserOverride(
+                                monitored_location_id=monitor.id,
+                                poi_id=curr_id,
+                                override_status=propagated_status,
+                                note=f"Auto-propagated from {prev_id}",
+                            )
+                        )
+                        db_session.flush()
+                    curr_override_map[curr_id] = propagated_status
+                except IntegrityError:
+                    existing_override = db_session.scalar(
+                        select(PoiUserOverride).where(
+                            PoiUserOverride.monitored_location_id == monitor.id,
+                            PoiUserOverride.poi_id == curr_id,
+                        )
+                    )
+                    if existing_override is not None:
+                        curr_override_map[curr_id] = existing_override.override_status
 
         prev_share = compute_effective_market_share(
             monitor.lat,
@@ -268,6 +294,7 @@ def _generate_phase1_alerts(
         )
         should_alert = len(diff.new_pois) >= 1 or triggered_by_drop
 
+        alert_added = False
         if should_alert:
             payload = {
                 "monitor_label": monitor.label,
@@ -291,21 +318,23 @@ def _generate_phase1_alerts(
                 share_delta_pct=share_delta_pct,
                 payload_json=json.dumps(payload, ensure_ascii=False),
             )
-            db_session.add(alert)
+            try:
+                with db_session.begin_nested():
+                    db_session.add(alert)
+                    db_session.flush()
+                alert_added = True
+            except IntegrityError:
+                logger.info(
+                    "RadarAlert already exists for monitor=%s (%s -> %s); skipped duplicate.",
+                    monitor.id,
+                    from_snapshot_id,
+                    to_snapshot_id,
+                )
 
         monitor.last_checked_snapshot_id = to_snapshot_id
-        try:
-            db_session.commit()
-            if should_alert:
-                alerts_created += 1
-        except IntegrityError:
-            db_session.rollback()
-            logger.info(
-                "RadarAlert already exists for monitor=%s (%s -> %s); skipped duplicate.",
-                monitor.id,
-                from_snapshot_id,
-                to_snapshot_id,
-            )
+        db_session.commit()
+        if alert_added:
+            alerts_created += 1
 
     return monitors_checked, alerts_created
 

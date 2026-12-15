@@ -602,6 +602,154 @@ def test_radar_worker_propagates_override_across_fuzzy_matched_poi_id_rotation(d
     assert [m["to_email"] for m in mailer.sent] == ["rot_reopen@solo.id"]
 
 
+def test_radar_worker_persists_propagated_override_across_three_snapshots(db_session):
+    """Propagated override must persist in DB across T1 -> T2 so T2 -> T3 does not resurrect it."""
+    c1_lat, c1_lon = _lat_lon_north(120.0)
+    c1_v2_lat, c1_v2_lon = _lat_lon_north(125.0)
+    c1_v3_lat, c1_v3_lon = _lat_lon_north(122.0)
+
+    c2_lat, c2_lon = _lat_lon_east(180.0)
+    c2_v2_lat, c2_v2_lon = _lat_lon_east(185.0)
+
+    spatial = _MockSpatialService(
+        snapshots=[
+            {"snapshot_id": "2026-11-18", "snapshot_date": "2026-11-18"},
+            {"snapshot_id": "2026-12-15", "snapshot_date": "2026-12-15"},
+            {"snapshot_id": "2027-01-15", "snapshot_date": "2027-01-15"},
+        ],
+        pois_by_snapshot={
+            "2026-11-18": [
+                {
+                    "poi_id": "comp-1",
+                    "name": "Kopi Lama",
+                    "role": "COMPETITOR",
+                    "sub_category": "coffee_shop",
+                    "lat": c1_lat,
+                    "lon": c1_lon,
+                    "distance_m": 120.0,
+                },
+                {
+                    "poi_id": "comp-2",
+                    "name": "Kopi Tetangga",
+                    "role": "COMPETITOR",
+                    "sub_category": "coffee_shop",
+                    "lat": c2_lat,
+                    "lon": c2_lon,
+                    "distance_m": 180.0,
+                },
+            ],
+            "2026-12-15": [
+                {
+                    "poi_id": "comp-1-v2",
+                    "name": "Kopi Lama!",
+                    "role": "COMPETITOR",
+                    "sub_category": "coffee_shop",
+                    "lat": c1_v2_lat,
+                    "lon": c1_v2_lon,
+                    "distance_m": 125.0,
+                },
+                {
+                    "poi_id": "comp-2-v2",
+                    "name": "Kopi Tetangga!",
+                    "role": "COMPETITOR",
+                    "sub_category": "coffee_shop",
+                    "lat": c2_v2_lat,
+                    "lon": c2_v2_lon,
+                    "distance_m": 185.0,
+                },
+            ],
+            "2027-01-15": [
+                {
+                    "poi_id": "comp-1-v3",
+                    "name": "Kopi Lama Solo",
+                    "role": "COMPETITOR",
+                    "sub_category": "coffee_shop",
+                    "lat": c1_v3_lat,
+                    "lon": c1_v3_lon,
+                    "distance_m": 122.0,
+                },
+                {
+                    "poi_id": "comp-2-v2",
+                    "name": "Kopi Tetangga!",
+                    "role": "COMPETITOR",
+                    "sub_category": "coffee_shop",
+                    "lat": c2_v2_lat,
+                    "lon": c2_v2_lon,
+                    "distance_m": 185.0,
+                },
+            ],
+        },
+    )
+
+    user = _create_user(db_session, email="chain3@solo.id")
+    monitor = _create_monitor(
+        db_session,
+        user,
+        label="Gerai Tiga Snapshot",
+        min_share_drop_pct=2.0,
+        baseline_snapshot_id="2026-11-18",
+    )
+    db_session.add_all(
+        [
+            PoiUserOverride(
+                monitored_location_id=monitor.id,
+                poi_id="comp-1",
+                override_status="closed",
+                note="Tutup permanen",
+            ),
+            PoiUserOverride(
+                monitored_location_id=monitor.id,
+                poi_id="comp-2",
+                override_status="misclassified",
+                note="Bukan kompetitor",
+            ),
+        ]
+    )
+    db_session.commit()
+
+    mailer = _RecordingMailer()
+
+    # Run T1 -> T2: 0 alerts, overrides must persist onto comp-1-v2 and comp-2-v2
+    summary_t2 = run_radar_diff_cycle(db_session, spatial, mailer, to_snapshot_id="2026-12-15")
+    assert summary_t2.alerts_created == 0
+    assert summary_t2.emails_sent == 0
+
+    ov_c1_v2 = db_session.scalar(
+        select(PoiUserOverride).where(
+            PoiUserOverride.monitored_location_id == monitor.id,
+            PoiUserOverride.poi_id == "comp-1-v2",
+        )
+    )
+    ov_c2_v2 = db_session.scalar(
+        select(PoiUserOverride).where(
+            PoiUserOverride.monitored_location_id == monitor.id,
+            PoiUserOverride.poi_id == "comp-2-v2",
+        )
+    )
+    assert ov_c1_v2 is not None
+    assert ov_c1_v2.override_status == "closed"
+    assert ov_c1_v2.note == "Auto-propagated from comp-1"
+    assert ov_c2_v2 is not None
+    assert ov_c2_v2.override_status == "misclassified"
+    assert ov_c2_v2.note == "Auto-propagated from comp-2"
+
+    # Run T2 -> T3: comp-2-v2 keeps its ID while comp-1-v2 chains to comp-1-v3 -> still 0% drop, 0 alerts
+    summary_t3 = run_radar_diff_cycle(db_session, spatial, mailer, to_snapshot_id="2027-01-15")
+    assert summary_t3.alerts_created == 0
+    assert summary_t3.emails_sent == 0
+    assert db_session.scalars(select(RadarAlert)).all() == []
+
+    ov_c1_v3 = db_session.scalar(
+        select(PoiUserOverride).where(
+            PoiUserOverride.monitored_location_id == monitor.id,
+            PoiUserOverride.poi_id == "comp-1-v3",
+        )
+    )
+    assert ov_c1_v3 is not None
+    assert ov_c1_v3.override_status == "closed"
+    assert ov_c1_v3.note == "Auto-propagated from comp-1-v2"
+
+
 def test_email_mailer_resend_smtp_and_dev_fallback(monkeypatch, caplog):
     mailer = EmailMailer()
     assert isinstance(mailer, Mailer)
