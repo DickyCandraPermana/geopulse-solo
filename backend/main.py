@@ -13,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 
 from backend.db import _resolve_session_factory, init_db
 from backend.routers import auth as auth_router
+from backend.routers import projects as projects_router
 from backend.schemas import (
     BoundaryResponse,
     CategoryMetrics,
@@ -142,6 +143,7 @@ def counterfactual(payload: CounterfactualRequest) -> CounterfactualResponse:
 
 
 app.include_router(auth_router.router)
+app.include_router(projects_router.router)
 
 
 if (FRONTEND_DIST / "index.html").is_file():

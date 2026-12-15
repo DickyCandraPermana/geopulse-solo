@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from datetime import datetime
 import re
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Optional
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 
 _EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
@@ -269,3 +269,85 @@ class GoogleAuthRequest(BaseModel):
 
 class LogoutResponse(BaseModel):
     status: Literal["ok"] = "ok"
+
+
+LocationStatus = Literal["incaran", "survei", "negosiasi", "ditolak", "sudah_buka"]
+
+
+def _normalize_project_name(value: Any) -> Any:
+    if value is None:
+        raise ValueError("Nama proyek tidak boleh kosong.")
+    if isinstance(value, str):
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Nama proyek wajib diisi.")
+        return cleaned
+    return value
+
+
+def _normalize_project_notes(value: Any) -> Any:
+    if value is None:
+        raise ValueError("Catatan proyek tidak boleh kosong.")
+    if isinstance(value, str):
+        return value.strip()
+    return value
+
+
+class ProjectLocationResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    project_id: str
+    h3_id: str
+    label: str
+    lat: float
+    lon: float
+    status: LocationStatus
+    asking_rent_idr_year: Optional[int] = None
+    area_sqm: Optional[float] = None
+    field_notes: str = ""
+    baseline_snapshot_id: Optional[str] = None
+    opened_at: Optional[datetime] = None
+    is_monitored: bool = False
+    monitored_location_id: Optional[str] = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class ProjectCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    category: CategoryType
+    notes: str = Field(default="", max_length=5000)
+
+    _strip_name = field_validator("name", mode="before")(_normalize_project_name)
+    _clean_notes = field_validator("notes", mode="before")(_normalize_project_notes)
+
+
+class ProjectUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    category: Optional[CategoryType] = None
+    notes: Optional[str] = Field(default=None, max_length=5000)
+
+    _strip_name = field_validator("name", mode="before")(_normalize_project_name)
+    _clean_notes = field_validator("notes", mode="before")(_normalize_project_notes)
+
+    @field_validator("category", mode="before")
+    @classmethod
+    def _reject_null_category(cls, value: Any) -> Any:
+        if value is None:
+            raise ValueError("Kategori proyek tidak boleh kosong.")
+        return value
+
+
+class ProjectResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    user_id: str
+    name: str
+    category: CategoryType
+    notes: str
+    location_count: int = 0
+    locations: list[ProjectLocationResponse] = Field(default_factory=list)
+    created_at: datetime
+    updated_at: datetime
