@@ -22,6 +22,8 @@ import {
   fetchAlerts,
   fetchMonitorRadar,
   fetchMonitors,
+  isMonitoringAbortError,
+  markAlertReadInList,
   resolveAlertMapTarget,
 } from "./lib/monitors";
 import {
@@ -51,10 +53,6 @@ import type {
 } from "./types/geopulse";
 
 const COMPARE_STORAGE_KEY = "lokapas-compare-v1";
-
-function isAbortError(err: unknown): boolean {
-  return err instanceof DOMException && err.name === "AbortError";
-}
 
 function getInitialTheme(): "light" | "dark" {
   try {
@@ -137,6 +135,9 @@ export function App() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const inspectAbortRef = useRef<AbortController | null>(null);
+  const monitoringAbortRef = useRef<AbortController | null>(null);
+  const monitoringSeqRef = useRef(0);
+  const sessionEpochRef = useRef(0);
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", theme === "dark");
@@ -213,19 +214,37 @@ export function App() {
   }, []);
 
   const refreshMonitoringState = useCallback(async () => {
+    monitoringAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    monitoringAbortRef.current = ctrl;
+    const seq = ++monitoringSeqRef.current;
+
     setLoadingAlerts(true);
     setAlertsError(null);
     try {
       const [monitorList, alertList] = await Promise.all([
-        fetchMonitors(true),
-        fetchAlerts(),
+        fetchMonitors(true, ctrl.signal),
+        fetchAlerts(false, ctrl.signal),
       ]);
+      if (ctrl.signal.aborted || seq !== monitoringSeqRef.current) return;
       setMonitors(monitorList);
       setAlerts(alertList);
     } catch (err) {
+      if (
+        isMonitoringAbortError(err) ||
+        ctrl.signal.aborted ||
+        seq !== monitoringSeqRef.current
+      ) {
+        return;
+      }
       setAlertsError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoadingAlerts(false);
+      if (
+        monitoringAbortRef.current === ctrl &&
+        seq === monitoringSeqRef.current
+      ) {
+        setLoadingAlerts(false);
+      }
     }
   }, []);
 
@@ -267,6 +286,7 @@ export function App() {
 
     return () => {
       active = false;
+      monitoringAbortRef.current?.abort();
     };
   }, [refreshProjectsList, refreshMonitoringState]);
 
@@ -278,7 +298,7 @@ export function App() {
     fetchHexgrid(selectedCategory, riskFilter, ctrl.signal)
       .then((res) => setCells(res.cells))
       .catch((err) => {
-        if (!isAbortError(err)) setErrorMsg(String(err));
+        if (!isMonitoringAbortError(err)) setErrorMsg(String(err));
       });
 
     return () => ctrl.abort();
@@ -308,7 +328,7 @@ export function App() {
           setFocusTarget({ lat: res.lat, lon: res.lon, ts: Date.now() });
         }
       } catch (err) {
-        if (!isAbortError(err)) setErrorMsg(String(err));
+        if (!isMonitoringAbortError(err)) setErrorMsg(String(err));
       } finally {
         if (inspectAbortRef.current === ctrl) {
           setLoadingInspect(false);
@@ -420,6 +440,7 @@ export function App() {
 
   const handleAuthenticated = useCallback(
     async (authedUser: UserResponse) => {
+      sessionEpochRef.current += 1;
       const pending = pendingAuthActionRef.current;
       pendingAuthActionRef.current = null;
       setUser(authedUser);
@@ -448,6 +469,11 @@ export function App() {
   }, []);
 
   const handleLogout = useCallback(async () => {
+    sessionEpochRef.current += 1;
+    monitoringSeqRef.current += 1;
+    monitoringAbortRef.current?.abort();
+    monitoringAbortRef.current = null;
+    setLoadingAlerts(false);
     await logoutSession();
     setUser(null);
     setProjects([]);
@@ -455,20 +481,26 @@ export function App() {
     setMonitors([]);
     setAlerts([]);
     setAlertsError(null);
+    setErrorMsg(null);
   }, []);
 
   const handleAlertRead = useCallback((updatedAlert: RadarAlertResponse) => {
-    setAlerts((prev) =>
-      prev.map((item) => (item.id === updatedAlert.id ? updatedAlert : item))
-    );
+    monitoringSeqRef.current += 1;
+    monitoringAbortRef.current?.abort();
+    monitoringAbortRef.current = null;
+    setLoadingAlerts(false);
+    setAlerts((prev) => markAlertReadInList(prev, updatedAlert));
   }, []);
 
   const handleJumpToMonitor = useCallback(
     async (alert: RadarAlertResponse) => {
+      const epoch = sessionEpochRef.current;
+      setErrorMsg(null);
       let target = resolveAlertMapTarget(alert, monitors);
       if (!target) {
         try {
           const radar = await fetchMonitorRadar(alert.monitored_location_id);
+          if (epoch !== sessionEpochRef.current) return;
           target = {
             h3Id: radar.monitor.h3_id,
             category: radar.monitor.category,
@@ -477,10 +509,12 @@ export function App() {
             prev.some((m) => m.id === radar.monitor.id) ? prev : [radar.monitor, ...prev]
           );
         } catch (err) {
+          if (isMonitoringAbortError(err) || epoch !== sessionEpochRef.current) return;
           setErrorMsg(err instanceof Error ? err.message : String(err));
           return;
         }
       }
+      if (epoch !== sessionEpochRef.current) return;
       setRiskFilter("all");
       navigateToWorkspace({ category: target.category, h3Id: target.h3Id });
     },
@@ -594,6 +628,8 @@ export function App() {
             void handleJumpToMonitor(alert);
           }}
           onMonitorUpdated={handleMonitorUpdated}
+          jumpError={errorMsg}
+          onDismissJumpError={() => setErrorMsg(null)}
         />
       ) : (
         <div className="flex h-screen w-screen flex-col overflow-hidden bg-stone-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
@@ -628,9 +664,21 @@ export function App() {
           />
 
           {errorMsg && (
-            <div className="z-30 flex items-center gap-2 border-b border-rose-200 bg-rose-50 px-4 py-2 text-xs text-rose-700 dark:border-rose-800 dark:bg-rose-950/90 dark:text-rose-200">
-              <AlertCircle className="h-4 w-4 shrink-0 text-rose-500 dark:text-rose-400" />
-              <span className="truncate">{errorMsg}</span>
+            <div
+              role="alert"
+              className="z-10 flex items-center justify-between gap-2 border-b border-rose-200 bg-rose-50 px-4 py-2 text-xs text-rose-700 dark:border-rose-800 dark:bg-rose-950/90 dark:text-rose-200"
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <AlertCircle className="h-4 w-4 shrink-0 text-rose-500 dark:text-rose-400" />
+                <span className="truncate">{errorMsg}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setErrorMsg(null)}
+                className="shrink-0 font-semibold underline"
+              >
+                Tutup
+              </button>
             </div>
           )}
 

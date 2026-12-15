@@ -110,6 +110,64 @@ export function formatShareDeltaText(
   return `${compText}, perubahan porsi pasar ${signedPct}`;
 }
 
+export function isMonitoringAbortError(err: unknown): boolean {
+  return (
+    (err instanceof DOMException || err instanceof Error) &&
+    err.name === "AbortError"
+  );
+}
+
+export function resolveRadarHeadingLabel(
+  locationLabel: string | undefined,
+  monitorLabel: string
+): string {
+  const cleaned = locationLabel?.trim();
+  return cleaned ? cleaned : monitorLabel;
+}
+
+export function mergeRefreshedRadarState(
+  prev: MonitorRadarResponse | null,
+  latest: MonitorRadarResponse,
+  alertSeqAtStart: number,
+  currentAlertSeq: number
+): MonitorRadarResponse {
+  if (prev && currentAlertSeq > alertSeqAtStart) {
+    return {
+      ...latest,
+      monitor: {
+        ...latest.monitor,
+        alert_enabled: prev.monitor.alert_enabled,
+      },
+    };
+  }
+  return latest;
+}
+
+export function markAlertReadInList(
+  alerts: RadarAlertResponse[],
+  updatedAlert: RadarAlertResponse
+): RadarAlertResponse[] {
+  return alerts.map((item) => (item.id === updatedAlert.id ? updatedAlert : item));
+}
+
+export function addPendingPoiId(
+  pending: Record<string, boolean>,
+  poiId: string
+): Record<string, boolean> {
+  if (pending[poiId]) return pending;
+  return { ...pending, [poiId]: true };
+}
+
+export function removePendingPoiId(
+  pending: Record<string, boolean>,
+  poiId: string
+): Record<string, boolean> {
+  if (!pending[poiId]) return pending;
+  const next = { ...pending };
+  delete next[poiId];
+  return next;
+}
+
 export function countUnreadAlerts(alerts: RadarAlertResponse[]): number {
   return alerts.filter((alert) => alert.read_at === null).length;
 }

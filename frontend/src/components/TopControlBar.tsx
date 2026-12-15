@@ -115,7 +115,7 @@ export function TopControlBar({
       : ["coffee_shop", "laundry", "minimarket"];
 
   return (
-    <header className="z-20 flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-200 bg-white/95 px-4 py-2.5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/95">
+    <header className="z-30 flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-200 bg-white/95 px-4 py-2.5 shadow-xs dark:border-slate-800/90 dark:bg-slate-900/95">
       {/* Brand Lockup (returns to Landing Page) */}
       <button
         type="button"

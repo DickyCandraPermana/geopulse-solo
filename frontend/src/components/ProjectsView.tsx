@@ -67,6 +67,8 @@ interface Props {
   onAlertRead?: (updated: RadarAlertResponse) => void;
   onJumpToMonitor?: (alert: RadarAlertResponse) => void;
   onMonitorUpdated?: (monitor: MonitorResponse) => void;
+  jumpError?: string | null;
+  onDismissJumpError?: () => void;
 }
 
 const STATUS_BADGE_CLASSES: Record<
@@ -487,6 +489,8 @@ export function ProjectsView({
   onAlertRead,
   onJumpToMonitor,
   onMonitorUpdated,
+  jumpError = null,
+  onDismissJumpError,
 }: Props) {
   const [showNewForm, setShowNewForm] = useState(false);
   const [newName, setNewName] = useState("");
@@ -616,7 +620,7 @@ export function ProjectsView({
   return (
     <div className="min-h-screen bg-stone-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       {/* Top Bar */}
-      <header className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white/95 px-4 py-2.5 shadow-2xs dark:border-slate-800/90 dark:bg-slate-900/95">
+      <header className="sticky top-0 z-30 flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white/95 px-4 py-2.5 shadow-2xs dark:border-slate-800/90 dark:bg-slate-900/95">
         <div className="flex items-center gap-3">
           <button
             type="button"
@@ -700,6 +704,27 @@ export function ProjectsView({
       </header>
 
       <main className="mx-auto max-w-6xl px-4 py-6 space-y-5">
+        {jumpError && (
+          <div
+            role="alert"
+            className="flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-700 dark:border-rose-500/30 dark:bg-rose-950/40 dark:text-rose-200"
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0 text-rose-500" aria-hidden="true" />
+              <span className="break-words">{jumpError}</span>
+            </div>
+            {onDismissJumpError && (
+              <button
+                type="button"
+                onClick={onDismissJumpError}
+                className="inline-flex min-h-[44px] sm:min-h-0 shrink-0 items-center px-1.5 font-semibold underline"
+              >
+                Tutup
+              </button>
+            )}
+          </div>
+        )}
+
         {authChecking ? (
           <div className="flex items-center justify-center gap-2 py-20 text-xs text-slate-500 dark:text-slate-400">
             <Loader2 className="h-4 w-4 animate-spin text-teal-600" />

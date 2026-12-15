@@ -440,5 +440,280 @@ def test_alembic_0002_upgrade_creates_override_and_alert_tables(tmp_path, monkey
     # Verify ORM classes exist and are wired cleanly
     assert PoiUserOverride.__tablename__ == "poi_user_overrides"
     assert RadarAlert.__tablename__ == "radar_alerts"
+
+    # Downgrade back to 0001_v2_core_tables drops only 0002 tables
+    command.downgrade(cfg, "0001_v2_core_tables")
+    downgraded_insp = inspect(alembic_engine)
+    downgraded_tables = set(downgraded_insp.get_table_names()) - {"alembic_version"}
+    assert "poi_user_overrides" not in downgraded_tables
+    assert "radar_alerts" not in downgraded_tables
+    assert {"users", "survey_projects", "project_locations", "monitored_locations"}.issubset(
+        downgraded_tables
+    )
+
+    # Round-trip upgrade back to head succeeds cleanly
+    command.upgrade(cfg, "head")
+    reupgraded_tables = set(inspect(alembic_engine).get_table_names()) - {"alembic_version"}
+    assert {"poi_user_overrides", "radar_alerts"}.issubset(reupgraded_tables)
+
     alembic_engine.dispose()
     orm_engine.dispose()
+
+
+def test_monitor_create_half_coordinates_validation_and_unread_alerts_filter(
+    auth_client_pair, db_session
+):
+    client_a, _ = auth_client_pair
+    cell = client_a.get("/api/v1/hexgrid?category=coffee_shop").json()["cells"][0]
+
+    only_lat = client_a.post(
+        "/api/v1/monitors",
+        json={
+            "h3_id": cell["h3_id"],
+            "category": "coffee_shop",
+            "label": "Setengah Lat",
+            "lat": -7.56,
+        },
+    )
+    assert only_lat.status_code == 422
+    assert "lintang dan bujur" in json.dumps(only_lat.json(), ensure_ascii=False).lower()
+    assert "\u2014" not in json.dumps(only_lat.json(), ensure_ascii=False)
+
+    only_lon = client_a.post(
+        "/api/v1/monitors",
+        json={
+            "h3_id": cell["h3_id"],
+            "category": "coffee_shop",
+            "label": "Setengah Lon",
+            "lon": 110.81,
+        },
+    )
+    assert only_lon.status_code == 422
+    assert "lintang dan bujur" in json.dumps(only_lon.json(), ensure_ascii=False).lower()
+    assert "\u2014" not in json.dumps(only_lon.json(), ensure_ascii=False)
+
+    both_coords = client_a.post(
+        "/api/v1/monitors",
+        json={
+            "h3_id": cell["h3_id"],
+            "category": "coffee_shop",
+            "label": "Koordinat Lengkap",
+            "lat": cell["lat"] + 0.0001,
+            "lon": cell["lon"] - 0.0001,
+        },
+    )
+    assert both_coords.status_code == 201
+    mid = both_coords.json()["id"]
+
+    a1 = RadarAlert(
+        monitored_location_id=mid,
+        from_snapshot_id="2026-10-01",
+        to_snapshot_id="2026-11-18",
+        new_competitors_count=1,
+        lost_competitors_count=0,
+        share_delta_pct=-3.1,
+        payload_json="{}",
+    )
+    a2 = RadarAlert(
+        monitored_location_id=mid,
+        from_snapshot_id="2026-11-18",
+        to_snapshot_id="2026-12-15",
+        new_competitors_count=2,
+        lost_competitors_count=0,
+        share_delta_pct=-5.2,
+        payload_json="{}",
+    )
+    db_session.add_all([a1, a2])
+    db_session.commit()
+
+    mark_resp = client_a.patch(f"/api/v1/alerts/{a1.id}/read")
+    assert mark_resp.status_code == 200
+
+    all_alerts = client_a.get("/api/v1/alerts").json()
+    unread_alerts = client_a.get("/api/v1/alerts?unread_only=true").json()
+    assert len(all_alerts) == 2
+    assert [a["id"] for a in unread_alerts] == [a2.id]
+
+
+def test_override_upsert_recovers_from_concurrent_integrity_error(
+    auth_client_pair, db_session, monkeypatch
+):
+    from sqlalchemy.orm import Session
+
+    client_a, _ = auth_client_pair
+    cell = client_a.get("/api/v1/hexgrid?category=coffee_shop").json()["cells"][0]
+    mon = client_a.post(
+        "/api/v1/monitors",
+        json={"h3_id": cell["h3_id"], "category": "coffee_shop", "label": "Race Monitor"},
+    ).json()
+    mid = mon["id"]
+
+    # Seed existing row (simulates concurrent worker committing right before our insert)
+    db_session.add(
+        PoiUserOverride(
+            monitored_location_id=mid,
+            poi_id="poi-race",
+            override_status="closed",
+            note="Awal",
+        )
+    )
+    db_session.commit()
+
+    orig_scalar = Session.scalar
+    calls = {"count": 0}
+
+    def _stale_once_scalar(self, statement, *args, **kwargs):
+        if "poi_user_overrides" in str(statement):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                return None
+        return orig_scalar(self, statement, *args, **kwargs)
+
+    monkeypatch.setattr(Session, "scalar", _stale_once_scalar)
+
+    resp = client_a.post(
+        f"/api/v1/monitors/{mid}/overrides",
+        json={"poi_id": "poi-race", "override_status": "verified", "note": "Menang race"},
+    )
+    assert resp.status_code == 200
+    assert calls["count"] == 2
+    body = resp.json()
+    assert body["override_status"] == "verified"
+    assert body["note"] == "Menang race"
+
+    rows = db_session.scalars(
+        select(PoiUserOverride).where(
+            PoiUserOverride.monitored_location_id == mid,
+            PoiUserOverride.poi_id == "poi-race",
+        )
+    ).all()
+    assert len(rows) == 1
+    assert rows[0].override_status == "verified"
+    assert rows[0].note == "Menang race"
+
+
+def test_radar_endpoint_propagates_rotated_overrides_and_matches_worker_share_delta(
+    auth_client_pair, db_session, tmp_path, monkeypatch
+):
+    from backend.services.mailer import EmailMailer
+    from pipelines.run_radar_diff import run_radar_diff_cycle
+
+    client_a, _ = auth_client_pair
+    duckdb_path = tmp_path / "rotated_radar.duckdb"
+    h3_id, _, _ = _build_multi_snapshot_duckdb(duckdb_path)
+
+    test_spatial = SpatialService(duckdb_path)
+    monkeypatch.setattr(main_module, "service", test_spatial)
+    try:
+        # Monitor A: baseline poi-stay-1 marked "closed", unpersisted in T2 (poi-stay-1-v2)
+        mon_a_resp = client_a.post(
+            "/api/v1/monitors",
+            json={"h3_id": h3_id, "category": "coffee_shop", "label": "Rotasi Tutup"},
+        )
+        assert mon_a_resp.status_code == 201
+        mon_a_id = mon_a_resp.json()["id"]
+        mon_a = db_session.scalar(select(MonitoredLocation).where(MonitoredLocation.id == mon_a_id))
+        assert mon_a is not None
+        mon_a.baseline_snapshot_id = "2026-11-18"
+        db_session.add(
+            PoiUserOverride(
+                monitored_location_id=mon_a_id,
+                poi_id="poi-stay-1",
+                override_status="closed",
+                note="Tutup di T1",
+            )
+        )
+
+        # Monitor B: no override on poi-stay-1, user marks poi-stay-1-v2 "misclassified"
+        mon_b_resp = client_a.post(
+            "/api/v1/monitors",
+            json={"h3_id": h3_id, "category": "coffee_shop", "label": "Rotasi Misclassified"},
+        )
+        mon_b_id = mon_b_resp.json()["id"]
+        mon_b = db_session.scalar(select(MonitoredLocation).where(MonitoredLocation.id == mon_b_id))
+        assert mon_b is not None
+        mon_b.baseline_snapshot_id = "2026-11-18"
+        db_session.add(
+            PoiUserOverride(
+                monitored_location_id=mon_b_id,
+                poi_id="poi-stay-1-v2",
+                override_status="misclassified",
+                note="Bukan kedai kopi",
+            )
+        )
+
+        # Monitor C: no override on poi-stay-1, user marks poi-stay-1-v2 "closed" (NOT misclassified)
+        mon_c_resp = client_a.post(
+            "/api/v1/monitors",
+            json={"h3_id": h3_id, "category": "coffee_shop", "label": "Tutup Setelah Baseline"},
+        )
+        mon_c_id = mon_c_resp.json()["id"]
+        mon_c = db_session.scalar(select(MonitoredLocation).where(MonitoredLocation.id == mon_c_id))
+        assert mon_c is not None
+        mon_c.baseline_snapshot_id = "2026-11-18"
+        db_session.add(
+            PoiUserOverride(
+                monitored_location_id=mon_c_id,
+                poi_id="poi-stay-1-v2",
+                override_status="closed",
+                note="Baru tutup di T2",
+            )
+        )
+
+        # Monitor D: baseline poi-stay-1 "closed" AND explicit poi-stay-1-v2 "verified"
+        mon_d_resp = client_a.post(
+            "/api/v1/monitors",
+            json={"h3_id": h3_id, "category": "coffee_shop", "label": "Buka Lagi"},
+        )
+        mon_d_id = mon_d_resp.json()["id"]
+        mon_d = db_session.scalar(select(MonitoredLocation).where(MonitoredLocation.id == mon_d_id))
+        assert mon_d is not None
+        mon_d.baseline_snapshot_id = "2026-11-18"
+        db_session.add_all(
+            [
+                PoiUserOverride(
+                    monitored_location_id=mon_d_id,
+                    poi_id="poi-stay-1",
+                    override_status="closed",
+                ),
+                PoiUserOverride(
+                    monitored_location_id=mon_d_id,
+                    poi_id="poi-stay-1-v2",
+                    override_status="verified",
+                ),
+            ]
+        )
+        db_session.commit()
+
+        # Check live radar BEFORE worker runs (unpersisted rotated IDs)
+        radar_a_before = client_a.get(f"/api/v1/monitors/{mon_a_id}/radar").json()
+        stay_v2_a = next(p for p in radar_a_before["current_pois"] if p["poi_id"] == "poi-stay-1-v2")
+        assert stay_v2_a["override_status"] == "closed"
+        assert radar_a_before["effective_market_share"] > radar_a_before["baseline_market_share_current_raw"]
+
+        radar_b = client_a.get(f"/api/v1/monitors/{mon_b_id}/radar").json()
+        radar_c = client_a.get(f"/api/v1/monitors/{mon_c_id}/radar").json()
+        # Reverse propagation for "misclassified" excludes poi-stay-1 from baseline_market_share,
+        # whereas "closed" on curr_id keeps poi-stay-1 active at baseline.
+        assert radar_b["baseline_market_share"] > radar_c["baseline_market_share"]
+        assert radar_b["effective_market_share"] == radar_c["effective_market_share"]
+
+        radar_d_before = client_a.get(f"/api/v1/monitors/{mon_d_id}/radar").json()
+        stay_v2_d = next(p for p in radar_d_before["current_pois"] if p["poi_id"] == "poi-stay-1-v2")
+        assert stay_v2_d["override_status"] == "verified"
+        assert radar_d_before["effective_market_share"] == radar_d_before["baseline_market_share_current_raw"]
+
+        # Run worker and verify share_delta_pct on Monitor A and D matches live radar exactly
+        run_radar_diff_cycle(db_session, test_spatial, EmailMailer())
+        alert_a = db_session.scalar(
+            select(RadarAlert).where(RadarAlert.monitored_location_id == mon_a_id)
+        )
+        alert_d = db_session.scalar(
+            select(RadarAlert).where(RadarAlert.monitored_location_id == mon_d_id)
+        )
+        assert alert_a is not None
+        assert alert_d is not None
+        assert radar_a_before["share_delta_pct"] == alert_a.share_delta_pct
+        assert radar_d_before["share_delta_pct"] == alert_d.share_delta_pct
+    finally:
+        test_spatial.close()

@@ -165,7 +165,7 @@ export function AlertsBell({
                 onClick={onRefresh}
                 disabled={loading}
                 aria-label="Muat ulang notifikasi radar"
-                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-800 disabled:opacity-50 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100 transition"
+                className="inline-flex h-11 w-11 sm:h-8 sm:w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-800 disabled:opacity-50 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100 transition"
               >
                 <RefreshCw
                   className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`}
@@ -185,7 +185,7 @@ export function AlertsBell({
                 <button
                   type="button"
                   onClick={onRefresh}
-                  className="shrink-0 font-semibold underline"
+                  className="inline-flex min-h-[44px] sm:min-h-0 items-center shrink-0 font-semibold underline"
                 >
                   Coba Lagi
                 </button>

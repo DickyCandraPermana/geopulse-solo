@@ -10,6 +10,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import sys
 from typing import Any
 
 from sqlalchemy import select
@@ -51,7 +52,9 @@ def _resolve_snapshot_pair(
     to_snapshot_id: str | None,
 ) -> tuple[str | None, str | None]:
     if not snapshots:
-        return None, to_snapshot_id
+        if to_snapshot_id is not None:
+            raise ValueError(f"Unknown snapshot_id: {to_snapshot_id}")
+        return None, None
 
     ids = [str(item["snapshot_id"]) for item in snapshots]
     if to_snapshot_id is None:
@@ -64,7 +67,7 @@ def _resolve_snapshot_pair(
         prev = ids[idx - 1] if idx > 0 else None
         return prev, to_snapshot_id
 
-    return None, to_snapshot_id
+    raise ValueError(f"Unknown snapshot_id: {to_snapshot_id}")
 
 
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}")
@@ -88,6 +91,19 @@ def _resolve_snapshot_index(
             ):
                 return idx
     return None
+
+
+def _should_advance_last_checked(
+    last_checked_snapshot_id: str | None,
+    snapshots: list[dict[str, str]],
+    to_idx: int,
+) -> bool:
+    if not last_checked_snapshot_id:
+        return True
+    last_idx = _resolve_snapshot_index(last_checked_snapshot_id, snapshots)
+    if last_idx is None:
+        return True
+    return last_idx < to_idx
 
 
 def _is_baseline_at_or_after_target(
@@ -169,7 +185,7 @@ def _format_digest_email(user_name: str, entries: list[dict[str, Any]]) -> tuple
 
     lines.extend(
         [
-            f"Buka detail radar dan kelola lokasi pantauan di: {base_url}/cek-lokasi",
+            f"Buka detail radar dan kelola lokasi pantauan di: {base_url}/proyek",
             "Anda dapat menonaktifkan pengingat email kapan saja dari pengaturan lokasi pantauan.",
         ]
     )
@@ -209,7 +225,7 @@ def _generate_phase1_alerts(
             )
         )
         if existing is not None:
-            if monitor.last_checked_snapshot_id != to_snapshot_id:
+            if _should_advance_last_checked(monitor.last_checked_snapshot_id, snapshots, to_idx):
                 monitor.last_checked_snapshot_id = to_snapshot_id
                 db_session.commit()
             continue
@@ -331,7 +347,8 @@ def _generate_phase1_alerts(
                     to_snapshot_id,
                 )
 
-        monitor.last_checked_snapshot_id = to_snapshot_id
+        if _should_advance_last_checked(monitor.last_checked_snapshot_id, snapshots, to_idx):
+            monitor.last_checked_snapshot_id = to_snapshot_id
         db_session.commit()
         if alert_added:
             alerts_created += 1
@@ -455,6 +472,12 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> RadarRunSummary:
+    if not logging.getLogger().handlers:
+        logging.basicConfig(
+            level=logging.INFO,
+            format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        )
+
     args = _parse_args(argv)
     duckdb_path = args.duckdb_path or Path(os.getenv("DUCKDB_PATH", str(DEFAULT_DUCKDB_PATH)))
     if not duckdb_path.exists():
@@ -471,6 +494,10 @@ def main(argv: list[str] | None = None) -> RadarRunSummary:
                 mailer=mailer,
                 to_snapshot_id=args.to_snapshot_id,
             )
+    except ValueError as exc:
+        logger.error("%s", exc)
+        print(f"[RADAR] Error: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
     finally:
         spatial_service.close()
         if db_url := os.getenv("DATABASE_URL"):

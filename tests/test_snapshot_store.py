@@ -238,6 +238,25 @@ def test_spatial_service_snapshot_readers(tmp_path):
         assert cell_dec is not None and cell_dec["suitability_score"] == 77.0
         assert cell_dec["viirs_ntl"] == 24.5
         assert svc.get_snapshot_cell_metrics("2026-12-15", "nonexistent_h3", "coffee_shop") is None
+
+        # Unknown snapshot_id on snapshot-table DB returns [] / None
+        assert svc.get_snapshot_pois("2099-01-01", "coffee_shop", lat, lon, radius_m=1000.0) == []
+        assert svc.get_snapshot_cell_metrics("2099-01-01", h3_id, "coffee_shop") is None
+
+        # Multi-category category_tags="coffee_shop,laundry" toggles COMPETITOR vs DEMAND by query category
+        pois_laundry = svc.get_snapshot_pois("2026-12-15", "laundry", lat, lon, radius_m=1000.0)
+        laundry_roles = {p["poi_id"]: p["role"] for p in pois_laundry}
+        assert laundry_roles == {
+            "poi-comp-1": "DEMAND",
+            "poi-comp-2": "COMPETITOR",
+            "poi-dem-1": "DEMAND",
+        }
+        pois_mini = svc.get_snapshot_pois("2026-12-15", "minimarket", lat, lon, radius_m=1000.0)
+        assert {p["poi_id"]: p["role"] for p in pois_mini} == {
+            "poi-comp-1": "DEMAND",
+            "poi-comp-2": "DEMAND",
+            "poi-dem-1": "DEMAND",
+        }
     finally:
         svc.close()
 
@@ -317,8 +336,31 @@ def test_spatial_service_v1_fallback_without_snapshot_tables(tmp_path):
         assert metrics is not None
         assert metrics["suitability_score"] == 74.2
         assert metrics["viirs_ntl"] == 19.2
+
+        # Unknown snapshot_id on v1-fallback DB (no snapshot tables) must NOT leak v1 data
+        assert svc.get_snapshot_pois("2099-01-01", "coffee_shop", lat, lon, radius_m=1000.0) == []
+        assert svc.get_snapshot_cell_metrics("2099-01-01", h3_id, "coffee_shop") is None
     finally:
         svc.close()
+
+    # Also verify unknown snapshot_id returns [] / None when snapshot tables exist but snapshots is empty
+    con2 = duckdb.connect(str(db_path))
+    try:
+        con2.execute("CREATE TABLE snapshots (snapshot_id VARCHAR, snapshot_date VARCHAR, overture_release VARCHAR, fsq_release VARCHAR, osm_cutoff_date VARCHAR, created_at VARCHAR)")
+        con2.execute("CREATE TABLE poi_snapshots (snapshot_id VARCHAR, poi_id VARCHAR, h3_id VARCHAR, name VARCHAR, basic_category VARCHAR, taxonomy_primary VARCHAR, category_tags VARCHAR, demand_group VARCHAR, confidence DOUBLE, lat DOUBLE, lon DOUBLE, source VARCHAR)")
+        con2.execute("CREATE TABLE cell_snapshots (snapshot_id VARCHAR, h3_id VARCHAR, category VARCHAR, suitability_score DOUBLE, cannibalization_risk DOUBLE, post_entry_market_share DOUBLE, net_feasibility DOUBLE, target_count INTEGER, comp_count_1km_lto INTEGER, demand_pull_2km DOUBLE, non_target_pois INTEGER, kos_dorm_count INTEGER, viirs_ntl DOUBLE)")
+    finally:
+        con2.close()
+
+    svc2 = SpatialService(db_path)
+    try:
+        assert svc2.get_latest_snapshot_id() == "2026-12-13"
+        assert svc2.get_snapshot_pois("2026-12-13", "coffee_shop", lat, lon, radius_m=1000.0)
+        assert svc2.get_snapshot_cell_metrics("2026-12-13", h3_id, "coffee_shop") is not None
+        assert svc2.get_snapshot_pois("2099-01-01", "coffee_shop", lat, lon, radius_m=1000.0) == []
+        assert svc2.get_snapshot_cell_metrics("2099-01-01", h3_id, "coffee_shop") is None
+    finally:
+        svc2.close()
 
 
 def test_parse_args_and_append_snapshot_cli_mode(tmp_path, monkeypatch):

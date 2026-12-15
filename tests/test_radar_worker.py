@@ -842,6 +842,59 @@ def test_email_mailer_resend_smtp_and_dev_fallback(monkeypatch, caplog):
     with pytest.raises(RuntimeError):
         mailer.send_email("smtp@solo.id", "Subjek", "Isi")
 
+    # Empty or whitespace SMTP_PORT falls back to 587 with STARTTLS
+    smtp_empty_calls = {"port": None, "starttls": 0}
+
+    class _FakeSmtpEmptyPort(_FakeSmtp):
+        def __init__(self, host, port, timeout=10):
+            super().__init__(host, port, timeout)
+            smtp_empty_calls["port"] = port
+
+        def starttls(self):
+            smtp_empty_calls["starttls"] += 1
+
+    monkeypatch.setattr("backend.services.mailer.smtplib.SMTP", _FakeSmtpEmptyPort)
+    for empty_val in ("", "   "):
+        smtp_empty_calls["port"] = None
+        smtp_empty_calls["starttls"] = 0
+        monkeypatch.setenv("SMTP_PORT", empty_val)
+        mailer.send_email("smtp@solo.id", "Subjek Kosong", "Isi")
+        assert smtp_empty_calls["port"] == 587
+        assert smtp_empty_calls["starttls"] == 1
+
+    # Port 465 uses SMTP_SSL without STARTTLS
+    ssl_calls = {"host": None, "port": None, "starttls": 0, "login": None, "sent": []}
+
+    class _FakeSmtpSsl:
+        def __init__(self, host, port, timeout=10):
+            ssl_calls["host"] = host
+            ssl_calls["port"] = port
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def starttls(self):
+            ssl_calls["starttls"] += 1
+
+        def login(self, user, password):
+            ssl_calls["login"] = (user, password)
+
+        def send_message(self, msg):
+            ssl_calls["sent"].append(msg)
+
+    monkeypatch.setenv("SMTP_PORT", "465")
+    monkeypatch.setattr("backend.services.mailer.smtplib.SMTP_SSL", _FakeSmtpSsl)
+    mailer.send_email("ssl@solo.id", "Subjek SSL", "Isi SSL")
+    assert ssl_calls["host"] == "smtp.example.com"
+    assert ssl_calls["port"] == 465
+    assert ssl_calls["starttls"] == 0
+    assert ssl_calls["login"] == ("bot@solo.id", "app-pass")
+    assert len(ssl_calls["sent"]) == 1
+    assert ssl_calls["sent"][0]["To"] == "ssl@solo.id"
+
 
 def test_radar_worker_cli_main_end_to_end_with_duckdb(tmp_path, monkeypatch):
     app_db = tmp_path / "cli_app.db"
@@ -983,3 +1036,201 @@ def test_radar_worker_cli_main_end_to_end_with_duckdb(tmp_path, monkeypatch):
             assert persisted[0].sent_email_at is not None
     finally:
         verify_engine.dispose()
+
+
+def test_radar_digest_includes_closed_competitors_and_proyek_cta_link(
+    db_session, monkeypatch
+):
+    monkeypatch.setenv("APP_BASE_URL", "https://lokapas.id/")
+    c1_lat, c1_lon = _lat_lon_north(120.0)
+    c2_lat, c2_lon = _lat_lon_east(210.0)
+    c3_lat, c3_lon = _lat_lon_north(280.0)
+
+    spatial = _MockSpatialService(
+        snapshots=[
+            {"snapshot_id": "2026-11-18", "snapshot_date": "2026-11-18"},
+            {"snapshot_id": "2026-12-15", "snapshot_date": "2026-12-15"},
+        ],
+        pois_by_snapshot={
+            "2026-11-18": [
+                {
+                    "poi_id": "comp-keep",
+                    "name": "Kopi Lama",
+                    "role": "COMPETITOR",
+                    "sub_category": "coffee_shop",
+                    "lat": c1_lat,
+                    "lon": c1_lon,
+                    "distance_m": 120.0,
+                },
+                {
+                    "poi_id": "comp-closed",
+                    "name": "Kopi Gugur",
+                    "role": "COMPETITOR",
+                    "sub_category": "coffee_shop",
+                    "lat": c2_lat,
+                    "lon": c2_lon,
+                    "distance_m": 210.0,
+                },
+            ],
+            "2026-12-15": [
+                {
+                    "poi_id": "comp-keep",
+                    "name": "Kopi Lama",
+                    "role": "COMPETITOR",
+                    "sub_category": "coffee_shop",
+                    "lat": c1_lat,
+                    "lon": c1_lon,
+                    "distance_m": 120.0,
+                },
+                {
+                    "poi_id": "comp-new",
+                    "name": "Kopi Tumbuh",
+                    "role": "COMPETITOR",
+                    "sub_category": "coffee_shop",
+                    "lat": c3_lat,
+                    "lon": c3_lon,
+                    "distance_m": 280.0,
+                },
+            ],
+        },
+    )
+    user = _create_user(db_session, email="digest_closed@solo.id", full_name="Sinta")
+    _create_monitor(db_session, user, label="Gerai Manahan")
+
+    mailer = _RecordingMailer()
+    summary = run_radar_diff_cycle(db_session, spatial, mailer)
+    assert summary.alerts_created == 1
+    assert summary.emails_sent == 1
+
+    body = mailer.sent[0]["body_text"]
+    assert "Kompetitor baru: Kopi Tumbuh (280 m)" in body
+    assert "Tidak lagi terdeteksi: Kopi Gugur (210 m)" in body
+    assert "https://lokapas.id/proyek" in body
+    assert "/cek-lokasi" not in body
+
+
+def test_radar_worker_handles_duplicate_alert_integrity_error_cleanly(
+    db_session, mock_spatial_two_snapshots, monkeypatch
+):
+    user = _create_user(db_session, email="dup_alert@solo.id")
+    monitor = _create_monitor(db_session, user, label="Gerai Duplikat")
+
+    # Seed existing alert for (2026-11-18 -> 2026-12-15)
+    existing_alert = RadarAlert(
+        monitored_location_id=monitor.id,
+        from_snapshot_id="2026-11-18",
+        to_snapshot_id="2026-12-15",
+        new_competitors_count=1,
+        lost_competitors_count=0,
+        share_delta_pct=-4.0,
+        payload_json="{}",
+    )
+    db_session.add(existing_alert)
+    db_session.commit()
+
+    # Simulate concurrent pre-check miss so INSERT hits real UNIQUE constraint IntegrityError
+    orig_scalar = db_session.scalar
+    missed_once = {"done": False}
+
+    def _miss_existing_alert_once(statement, *args, **kwargs):
+        if not missed_once["done"] and "radar_alerts" in str(statement):
+            missed_once["done"] = True
+            return None
+        return orig_scalar(statement, *args, **kwargs)
+
+    monkeypatch.setattr(db_session, "scalar", _miss_existing_alert_once)
+
+    mailer = _RecordingMailer()
+    summary = run_radar_diff_cycle(db_session, mock_spatial_two_snapshots, mailer)
+    assert missed_once["done"] is True
+    assert summary.monitors_checked == 1
+    assert summary.alerts_created == 0
+    assert summary.emails_sent == 1
+
+    all_alerts = db_session.scalars(
+        select(RadarAlert).where(RadarAlert.monitored_location_id == monitor.id)
+    ).all()
+    assert len(all_alerts) == 1
+    db_session.refresh(monitor)
+    assert monitor.last_checked_snapshot_id == "2026-12-15"
+
+
+def test_radar_worker_unknown_target_snapshot_raises_and_cli_exits_nonzero(
+    db_session, mock_spatial_two_snapshots, tmp_path, monkeypatch
+):
+    with pytest.raises(ValueError, match="Unknown snapshot_id: 2099-01-01"):
+        run_radar_diff_cycle(
+            db_session,
+            mock_spatial_two_snapshots,
+            _RecordingMailer(),
+            to_snapshot_id="2099-01-01",
+        )
+
+    duckdb_path = tmp_path / "cli_unknown.duckdb"
+    app_db = tmp_path / "cli_unknown_app.db"
+    shutil.copy2(main_module.DB_PATH, duckdb_path)
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{app_db}")
+
+    with pytest.raises(SystemExit) as exit_exc:
+        radar_worker_main(
+            [
+                "--to-snapshot-id",
+                "2099-01-01",
+                "--duckdb-path",
+                str(duckdb_path),
+            ]
+        )
+    assert exit_exc.value.code == 1
+
+
+def test_radar_worker_last_checked_snapshot_id_is_monotonic_on_backfill(
+    db_session, mock_spatial_two_snapshots
+):
+    c3_lat, c3_lon = _lat_lon_north(90.0)
+    three_snaps = _MockSpatialService(
+        snapshots=[
+            {"snapshot_id": "2026-11-18", "snapshot_date": "2026-11-18"},
+            {"snapshot_id": "2026-12-15", "snapshot_date": "2026-12-15"},
+            {"snapshot_id": "2027-01-15", "snapshot_date": "2027-01-15"},
+        ],
+        pois_by_snapshot={
+            **mock_spatial_two_snapshots._pois_by_snapshot,
+            "2027-01-15": [
+                *mock_spatial_two_snapshots._pois_by_snapshot["2026-12-15"],
+                {
+                    "poi_id": "comp-3",
+                    "name": "Kopi Ketiga",
+                    "role": "COMPETITOR",
+                    "sub_category": "coffee_shop",
+                    "lat": c3_lat,
+                    "lon": c3_lon,
+                    "distance_m": 90.0,
+                },
+            ],
+        },
+    )
+
+    user = _create_user(db_session, email="monotonic@solo.id")
+    monitor = _create_monitor(db_session, user, label="Gerai Monoton", baseline_snapshot_id="2026-11-18")
+    mailer = _RecordingMailer()
+
+    # First run targets latest (2027-01-15)
+    run_radar_diff_cycle(db_session, three_snaps, mailer, to_snapshot_id="2027-01-15")
+    db_session.refresh(monitor)
+    assert monitor.last_checked_snapshot_id == "2027-01-15"
+
+    # Backfill run for earlier snapshot (2026-12-15) creates historical alert but must NOT regress last_checked
+    backfill_summary = run_radar_diff_cycle(
+        db_session, three_snaps, mailer, to_snapshot_id="2026-12-15"
+    )
+    assert backfill_summary.alerts_created == 1
+    db_session.refresh(monitor)
+    assert monitor.last_checked_snapshot_id == "2027-01-15"
+
+    # Re-running the same backfill (existing alert branch) also must NOT regress last_checked
+    rerun_summary = run_radar_diff_cycle(
+        db_session, three_snaps, mailer, to_snapshot_id="2026-12-15"
+    )
+    assert rerun_summary.alerts_created == 0
+    db_session.refresh(monitor)
+    assert monitor.last_checked_snapshot_id == "2027-01-15"

@@ -738,20 +738,23 @@ class SpatialService:
         snaps = self.list_snapshots()
         return snaps[-1]["snapshot_id"] if snaps else "2026-11-18"
 
-    def _should_use_snapshot_table(
+    def _snapshot_read_mode(
         self,
         cur: duckdb.DuckDBPyConnection,
         tables: set[str],
         snapshot_table: str,
         snapshot_id: str,
-    ) -> bool:
-        if snapshot_table not in tables:
-            return False
-        if "snapshots" not in tables or cur.execute("SELECT COUNT(*) FROM snapshots").fetchone()[0] == 0:
-            v1_snap_id = self._synthesized_v1_snapshot(cur, tables)["snapshot_id"]
-            if snapshot_id == v1_snap_id:
-                return False
-        return True
+    ) -> str:
+        has_snapshots = (
+            "snapshots" in tables
+            and cur.execute("SELECT COUNT(*) FROM snapshots").fetchone()[0] > 0
+        )
+        if snapshot_table in tables and has_snapshots:
+            return "snapshot"
+        v1_snap_id = self._synthesized_v1_snapshot(cur, tables)["snapshot_id"]
+        if snapshot_id == v1_snap_id:
+            return "v1"
+        return "empty"
 
     def get_snapshot_pois(
         self,
@@ -768,9 +771,9 @@ class SpatialService:
 
         with self._cursor() as cur:
             tables = {r[0] for r in cur.execute("SHOW TABLES").fetchall()}
-            use_poi_snapshots = self._should_use_snapshot_table(cur, tables, "poi_snapshots", snapshot_id)
+            mode = self._snapshot_read_mode(cur, tables, "poi_snapshots", snapshot_id)
 
-            if use_poi_snapshots:
+            if mode == "snapshot":
                 rows = cur.execute(
                     f"""
                     SELECT poi_id, name, basic_category, taxonomy_primary, category_tags,
@@ -780,7 +783,7 @@ class SpatialService:
                     """,
                     [snapshot_id, *disk_cells],
                 ).fetchall()
-            elif "poi_entities" in tables:
+            elif mode == "v1" and "poi_entities" in tables:
                 rows = cur.execute(
                     f"""
                     SELECT poi_id, name, basic_category, taxonomy_primary, category_tags,
@@ -791,7 +794,7 @@ class SpatialService:
                     disk_cells,
                 ).fetchall()
             else:
-                rows = []
+                return []
 
         results: list[dict] = []
         for poi_id, name, basic_cat, tax_prim, cat_tags, demand_grp, conf, plat, plo, src in rows:
@@ -826,9 +829,9 @@ class SpatialService:
     ) -> Optional[dict]:
         with self._cursor() as cur:
             tables = {r[0] for r in cur.execute("SHOW TABLES").fetchall()}
-            use_cell_snapshots = self._should_use_snapshot_table(cur, tables, "cell_snapshots", snapshot_id)
+            mode = self._snapshot_read_mode(cur, tables, "cell_snapshots", snapshot_id)
 
-            if use_cell_snapshots:
+            if mode == "snapshot":
                 rel = cur.execute(
                     """
                     SELECT snapshot_id, h3_id, category, suitability_score, cannibalization_risk,
@@ -839,7 +842,7 @@ class SpatialService:
                     """,
                     [snapshot_id, h3_id, category],
                 )
-            elif "cell_predictions" in tables:
+            elif mode == "v1" and "cell_predictions" in tables:
                 if "h3_cells" in tables:
                     rel = cur.execute(
                         """

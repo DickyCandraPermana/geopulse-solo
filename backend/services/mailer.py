@@ -96,7 +96,7 @@ class EmailMailer:
         subject: str,
         body_text: str,
     ) -> None:
-        raw_port = os.getenv("SMTP_PORT", "587").strip()
+        raw_port = (os.getenv("SMTP_PORT") or "587").strip() or "587"
         try:
             smtp_port = int(raw_port)
         except ValueError as exc:
@@ -113,8 +113,9 @@ class EmailMailer:
         msg.set_content(body_text)
 
         try:
-            with smtplib.SMTP(smtp_host, smtp_port, timeout=10) as client:
-                if use_starttls:
+            client_cls = smtplib.SMTP_SSL if smtp_port == 465 else smtplib.SMTP
+            with client_cls(smtp_host, smtp_port, timeout=10) as client:
+                if smtp_port != 465 and use_starttls:
                     client.starttls()
                 if smtp_user and smtp_password:
                     client.login(smtp_user, smtp_password)

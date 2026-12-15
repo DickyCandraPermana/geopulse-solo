@@ -6,7 +6,7 @@ from datetime import datetime
 import re
 from typing import Annotated, Any, Literal, Optional
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 _EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
@@ -478,6 +478,12 @@ class MonitorCreate(BaseModel):
 
     _clean_h3_id = field_validator("h3_id", mode="before")(_normalize_h3_id)
     _strip_label = field_validator("label", mode="before")(_normalize_location_label)
+
+    @model_validator(mode="after")
+    def _validate_paired_coordinates(self) -> "MonitorCreate":
+        if (self.lat is None) != (self.lon is None):
+            raise ValueError("Koordinat lintang dan bujur harus diisi bersamaan.")
+        return self
 
 
 class MonitorUpdate(BaseModel):

@@ -8,6 +8,7 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.auth import get_current_user
@@ -229,13 +230,47 @@ def get_monitor_radar(
         .where(PoiUserOverride.monitored_location_id == monitor.id)
         .order_by(PoiUserOverride.created_at.desc())
     ).all()
-    override_map = {row.poi_id: row.override_status for row in override_rows}
+    override_map = {str(row.poi_id): row.override_status for row in override_rows}
+
+    comparison_snapshot_id = _resolve_comparison_snapshot_id(
+        monitor.baseline_snapshot_id,
+        snapshots,
+        latest_id,
+    )
+    baseline_pois: list[dict[str, Any]] = []
+    diff = None
+    if comparison_snapshot_id is not None:
+        baseline_pois = spatial_service.get_snapshot_pois(
+            comparison_snapshot_id,
+            monitor.category,
+            monitor.lat,
+            monitor.lon,
+            monitor.radius_m,
+        )
+        diff = diff_pois_between_snapshots(baseline_pois, current_pois)
+
+    effective_curr_overrides = dict(override_map)
+    effective_base_overrides = dict(override_map)
+    if diff is not None:
+        for prev_poi, curr_poi, _, _ in diff.matched_pairs:
+            prev_id = str(prev_poi.get("poi_id") or "")
+            curr_id = str(curr_poi.get("poi_id") or "")
+            if not prev_id or not curr_id or prev_id == curr_id:
+                continue
+            if prev_id in override_map and curr_id not in effective_curr_overrides:
+                effective_curr_overrides[curr_id] = override_map[prev_id]
+            if (
+                curr_id in override_map
+                and str(override_map[curr_id]).strip().lower() == "misclassified"
+                and prev_id not in effective_base_overrides
+            ):
+                effective_base_overrides[prev_id] = override_map[curr_id]
 
     effective_share = compute_effective_market_share(
         monitor.lat,
         monitor.lon,
         current_pois,
-        overrides=override_map,
+        overrides=effective_curr_overrides,
         radius_m=monitor.radius_m,
     )
     raw_current_share = compute_effective_market_share(
@@ -256,16 +291,11 @@ def get_monitor_radar(
         if metric is not None:
             history.append(SnapshotCellMetricItem(**metric))
 
-    serialized_current = _serialize_radar_pois(current_pois, override_map)
+    serialized_current = _serialize_radar_pois(current_pois, effective_curr_overrides)
     serialized_overrides = [PoiOverrideResponse.model_validate(row) for row in override_rows]
     serialized_monitor = MonitorResponse.model_validate(monitor)
 
-    comparison_snapshot_id = _resolve_comparison_snapshot_id(
-        monitor.baseline_snapshot_id,
-        snapshots,
-        latest_id,
-    )
-    if comparison_snapshot_id is None:
+    if comparison_snapshot_id is None or diff is None:
         return MonitorRadarResponse(
             monitor=serialized_monitor,
             status="waiting_next_snapshot",
@@ -286,20 +316,14 @@ def get_monitor_radar(
             history=history,
         )
 
-    baseline_pois = spatial_service.get_snapshot_pois(
-        comparison_snapshot_id,
-        monitor.category,
-        monitor.lat,
-        monitor.lon,
-        monitor.radius_m,
-    )
-    diff = diff_pois_between_snapshots(baseline_pois, current_pois)
-
+    baseline_comp = [
+        p for p in baseline_pois if str(p.get("role") or "").strip().upper() == "COMPETITOR"
+    ]
     baseline_share = compute_effective_market_share(
         monitor.lat,
         monitor.lon,
-        baseline_pois,
-        overrides={},
+        baseline_comp,
+        overrides=effective_base_overrides,
         radius_m=monitor.radius_m,
     )
     share_delta_pct = round(effective_share - baseline_share, 2)
@@ -323,8 +347,8 @@ def get_monitor_radar(
         share_delta_pct=share_delta_pct,
         new_competitors_count=new_competitors_count,
         lost_competitors_count=lost_competitors_count,
-        new_pois=_serialize_radar_pois(diff.new_pois, override_map),
-        closed_pois=_serialize_radar_pois(diff.closed_pois, override_map),
+        new_pois=_serialize_radar_pois(diff.new_pois, effective_curr_overrides),
+        closed_pois=_serialize_radar_pois(diff.closed_pois, effective_curr_overrides),
         current_pois=serialized_current,
         overrides=serialized_overrides,
         history=history,
@@ -360,7 +384,22 @@ def upsert_monitor_poi_override(
         )
         db.add(override_row)
 
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        override_row = db.scalar(
+            select(PoiUserOverride).where(
+                PoiUserOverride.monitored_location_id == monitor.id,
+                PoiUserOverride.poi_id == payload.poi_id,
+            )
+        )
+        if override_row is None:
+            raise
+        override_row.override_status = payload.override_status
+        override_row.note = payload.note
+        db.commit()
+
     db.refresh(override_row)
     return PoiOverrideResponse.model_validate(override_row)
 

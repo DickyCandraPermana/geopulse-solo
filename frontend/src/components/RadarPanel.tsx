@@ -14,8 +14,13 @@ import {
 } from "lucide-react";
 import { CATEGORY_UI, formatPoiSource } from "../config/brand";
 import {
+  addPendingPoiId,
   fetchMonitorRadar,
   formatShareDeltaText,
+  isMonitoringAbortError,
+  mergeRefreshedRadarState,
+  removePendingPoiId,
+  resolveRadarHeadingLabel,
   updateMonitor,
   upsertMonitorPoiOverride,
 } from "../lib/monitors";
@@ -32,10 +37,6 @@ interface Props {
   locationLabel?: string;
   onJumpToMap?: (h3Id: string, category: CategoryType) => void;
   onMonitorUpdated?: (monitor: MonitorResponse) => void;
-}
-
-function isAbortError(err: unknown): boolean {
-  return err instanceof DOMException && err.name === "AbortError";
 }
 
 function formatPct(value: number, decimals = 1): string {
@@ -75,30 +76,38 @@ export function RadarPanel({
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [togglingAlert, setTogglingAlert] = useState(false);
-  const [pendingOverridePoiId, setPendingOverridePoiId] = useState<string | null>(null);
+  const [pendingOverrideIds, setPendingOverrideIds] = useState<Record<string, boolean>>({});
   const [poiScope, setPoiScope] = useState<"COMPETITOR" | "ALL">("COMPETITOR");
 
   const requestSeqRef = useRef(0);
   const mountedRef = useRef(true);
+  const liveRefreshAbortRef = useRef<AbortController | null>(null);
+  const committedAlertSeqRef = useRef(0);
+  const pendingOverrideRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      liveRefreshAbortRef.current?.abort();
     };
   }, []);
 
   const loadRadar = useCallback(
     async (signal?: AbortSignal) => {
+      liveRefreshAbortRef.current?.abort();
       const reqId = ++requestSeqRef.current;
+      const alertSeqAtStart = committedAlertSeqRef.current;
       setLoading(true);
       setError(null);
       try {
         const data = await fetchMonitorRadar(monitorId, signal);
-        if (!mountedRef.current || reqId !== requestSeqRef.current) return;
-        setRadar(data);
+        if (!mountedRef.current || signal?.aborted || reqId !== requestSeqRef.current) return;
+        setRadar((prev) =>
+          mergeRefreshedRadarState(prev, data, alertSeqAtStart, committedAlertSeqRef.current)
+        );
       } catch (err) {
-        if (isAbortError(err)) return;
+        if (isMonitoringAbortError(err) || signal?.aborted) return;
         if (!mountedRef.current || reqId !== requestSeqRef.current) return;
         setError(err instanceof Error ? err.message : String(err));
       } finally {
@@ -111,16 +120,27 @@ export function RadarPanel({
   );
 
   useEffect(() => {
+    pendingOverrideRef.current.clear();
+    setPendingOverrideIds({});
     const ctrl = new AbortController();
     void loadRadar(ctrl.signal);
-    return () => ctrl.abort();
+    return () => {
+      ctrl.abort();
+      liveRefreshAbortRef.current?.abort();
+    };
   }, [loadRadar]);
 
   const refreshLiveRadar = useCallback(async () => {
+    liveRefreshAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    liveRefreshAbortRef.current = ctrl;
     const reqId = ++requestSeqRef.current;
-    const latest = await fetchMonitorRadar(monitorId);
-    if (!mountedRef.current || reqId !== requestSeqRef.current) return;
-    setRadar(latest);
+    const alertSeqAtStart = committedAlertSeqRef.current;
+    const latest = await fetchMonitorRadar(monitorId, ctrl.signal);
+    if (!mountedRef.current || ctrl.signal.aborted || reqId !== requestSeqRef.current) return;
+    setRadar((prev) =>
+      mergeRefreshedRadarState(prev, latest, alertSeqAtStart, committedAlertSeqRef.current)
+    );
   }, [monitorId]);
 
   const handleToggleAlert = async () => {
@@ -132,6 +152,7 @@ export function RadarPanel({
         alert_enabled: !radar.monitor.alert_enabled,
       });
       if (!mountedRef.current) return;
+      committedAlertSeqRef.current += 1;
       setRadar((prev) => (prev ? { ...prev, monitor: updatedMonitor } : prev));
       onMonitorUpdated?.(updatedMonitor);
     } catch (err) {
@@ -143,8 +164,9 @@ export function RadarPanel({
   };
 
   const handleOverride = async (poi: RadarPoiItem, status: OverrideStatus) => {
-    if (pendingOverridePoiId === poi.poi_id) return;
-    setPendingOverridePoiId(poi.poi_id);
+    if (pendingOverrideRef.current.has(poi.poi_id)) return;
+    pendingOverrideRef.current.add(poi.poi_id);
+    setPendingOverrideIds((prev) => addPendingPoiId(prev, poi.poi_id));
     setActionError(null);
     try {
       await upsertMonitorPoiOverride(monitorId, {
@@ -153,10 +175,13 @@ export function RadarPanel({
       });
       await refreshLiveRadar();
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (isMonitoringAbortError(err) || !mountedRef.current) return;
       setActionError(err instanceof Error ? err.message : String(err));
     } finally {
-      if (mountedRef.current) setPendingOverridePoiId(null);
+      pendingOverrideRef.current.delete(poi.poi_id);
+      if (mountedRef.current) {
+        setPendingOverrideIds((prev) => removePendingPoiId(prev, poi.poi_id));
+      }
     }
   };
 
@@ -209,7 +234,7 @@ export function RadarPanel({
         <button
           type="button"
           onClick={() => void loadRadar()}
-          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-rose-300 bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50 dark:border-rose-500/40 dark:bg-slate-900 dark:text-rose-200 transition"
+          className="inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1.5 rounded-xl border border-rose-300 bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50 dark:border-rose-500/40 dark:bg-slate-900 dark:text-rose-200 transition"
         >
           <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
           Coba Lagi
@@ -220,12 +245,13 @@ export function RadarPanel({
 
   if (!radar) return null;
 
+  const displayLabel = resolveRadarHeadingLabel(locationLabel, radar.monitor.label);
   const hasOverrideAdjustment =
     Math.abs(radar.effective_market_share - radar.baseline_market_share_current_raw) >= 0.05;
 
   return (
     <section
-      aria-label={`Radar Area ${radar.monitor.label}`}
+      aria-label={`Radar Area ${displayLabel}`}
       className="rounded-2xl border border-teal-200/80 bg-stone-50/80 p-4 space-y-4 dark:border-teal-500/30 dark:bg-slate-950/80"
     >
       {/* Header & Controls */}
@@ -233,7 +259,7 @@ export function RadarPanel({
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <h5 className="text-sm font-extrabold text-slate-900 dark:text-white">
-              Radar Area: {radar.monitor.label}
+              Radar Area: {displayLabel}
             </h5>
             <span className="rounded-full bg-teal-50 px-2.5 py-0.5 text-[11px] font-semibold text-teal-800 ring-1 ring-teal-200 dark:bg-teal-500/15 dark:text-teal-200 dark:ring-teal-500/30">
               {CATEGORY_UI[radar.monitor.category].label}
@@ -256,7 +282,7 @@ export function RadarPanel({
             aria-pressed={radar.monitor.alert_enabled}
             disabled={togglingAlert}
             onClick={handleToggleAlert}
-            className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold ring-1 transition disabled:opacity-60 ${
+            className={`inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold ring-1 transition disabled:opacity-60 ${
               radar.monitor.alert_enabled
                 ? "bg-teal-50 text-teal-800 ring-teal-200 hover:bg-teal-100 dark:bg-teal-500/15 dark:text-teal-200 dark:ring-teal-500/30 dark:hover:bg-teal-500/25"
                 : "bg-white text-slate-700 ring-slate-200 hover:bg-slate-50 dark:bg-slate-900 dark:text-slate-300 dark:ring-slate-700 dark:hover:bg-slate-800"
@@ -276,7 +302,7 @@ export function RadarPanel({
             <button
               type="button"
               onClick={() => onJumpToMap(radar.monitor.h3_id, radar.monitor.category)}
-              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 transition"
+              className="inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 transition"
             >
               <Compass className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400" aria-hidden="true" />
               <span>Fokus di Peta</span>
@@ -294,7 +320,7 @@ export function RadarPanel({
           <button
             type="button"
             onClick={() => setActionError(null)}
-            className="text-[11px] font-semibold underline"
+            className="inline-flex min-h-[44px] sm:min-h-0 items-center px-1.5 text-[11px] font-semibold underline"
           >
             Tutup
           </button>
@@ -331,7 +357,7 @@ export function RadarPanel({
               ? `Pembanding ${radar.comparison_snapshot_id}: ${formatPct(
                   radar.baseline_market_share
                 )}`
-              : `Baseline awal: ${radar.baseline_snapshot_id ?? radar.latest_snapshot_id}`}
+              : `Patokan awal: ${radar.baseline_snapshot_id ?? radar.latest_snapshot_id}`}
           </p>
         </div>
 
@@ -494,7 +520,7 @@ export function RadarPanel({
                 type="button"
                 aria-pressed={poiScope === "COMPETITOR"}
                 onClick={() => setPoiScope("COMPETITOR")}
-                className={`min-h-[30px] rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
+                className={`min-h-[44px] sm:min-h-[30px] rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
                   poiScope === "COMPETITOR"
                     ? "bg-teal-700 text-white"
                     : "text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
@@ -506,7 +532,7 @@ export function RadarPanel({
                 type="button"
                 aria-pressed={poiScope === "ALL"}
                 onClick={() => setPoiScope("ALL")}
-                className={`min-h-[30px] rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
+                className={`min-h-[44px] sm:min-h-[30px] rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
                   poiScope === "ALL"
                     ? "bg-teal-700 text-white"
                     : "text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
@@ -526,7 +552,7 @@ export function RadarPanel({
         ) : (
           <div className="max-h-80 space-y-2 overflow-y-auto pr-1">
             {visiblePois.map((poi) => {
-              const isBusy = pendingOverridePoiId === poi.poi_id;
+              const isBusy = Boolean(pendingOverrideIds[poi.poi_id]);
               const isCompetitor = poi.role === "COMPETITOR";
               return (
                 <div
@@ -562,7 +588,7 @@ export function RadarPanel({
                         disabled={isBusy}
                         aria-pressed={poi.override_status === "verified"}
                         onClick={() => void handleOverride(poi, "verified")}
-                        className={`inline-flex min-h-[34px] items-center rounded-lg px-2.5 py-1 text-[11px] font-semibold transition disabled:opacity-60 ${
+                        className={`inline-flex min-h-[44px] sm:min-h-[34px] items-center rounded-lg px-2.5 py-1 text-[11px] font-semibold transition disabled:opacity-60 ${
                           poi.override_status === "verified"
                             ? "bg-teal-700 text-white"
                             : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
@@ -575,7 +601,7 @@ export function RadarPanel({
                         disabled={isBusy}
                         aria-pressed={poi.override_status === "closed"}
                         onClick={() => void handleOverride(poi, "closed")}
-                        className={`inline-flex min-h-[34px] items-center rounded-lg px-2.5 py-1 text-[11px] font-semibold transition disabled:opacity-60 ${
+                        className={`inline-flex min-h-[44px] sm:min-h-[34px] items-center rounded-lg px-2.5 py-1 text-[11px] font-semibold transition disabled:opacity-60 ${
                           poi.override_status === "closed"
                             ? "bg-rose-600 text-white"
                             : "border border-slate-200 bg-white text-slate-700 hover:bg-rose-50 hover:text-rose-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-rose-950/40 dark:hover:text-rose-300"
@@ -588,7 +614,7 @@ export function RadarPanel({
                         disabled={isBusy}
                         aria-pressed={poi.override_status === "misclassified"}
                         onClick={() => void handleOverride(poi, "misclassified")}
-                        className={`inline-flex min-h-[34px] items-center rounded-lg px-2.5 py-1 text-[11px] font-semibold transition disabled:opacity-60 ${
+                        className={`inline-flex min-h-[44px] sm:min-h-[34px] items-center rounded-lg px-2.5 py-1 text-[11px] font-semibold transition disabled:opacity-60 ${
                           poi.override_status === "misclassified"
                             ? "bg-amber-700 text-white"
                             : "border border-slate-200 bg-white text-slate-700 hover:bg-amber-50 hover:text-amber-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-amber-950/40 dark:hover:text-amber-200"
