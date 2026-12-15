@@ -137,3 +137,44 @@ export function resolveAlertMapTarget(
 
   return null;
 }
+
+export interface AlertPopoverLayout {
+  top: number;
+  left: number;
+  width: number;
+  maxHeight: number;
+}
+
+export function computeAlertPopoverLayout(
+  triggerRect: { left: number; right: number; bottom: number },
+  viewportWidth: number,
+  viewportHeight: number,
+  options?: {
+    preferredWidth?: number;
+    preferredMaxHeight?: number;
+    edgeMargin?: number;
+    gap?: number;
+  }
+): AlertPopoverLayout {
+  const preferredWidth = options?.preferredWidth ?? 352;
+  const preferredMaxHeight = options?.preferredMaxHeight ?? 420;
+  const edgeMargin = options?.edgeMargin ?? 12;
+  const gap = options?.gap ?? 8;
+
+  const availableWidth = Math.max(0, viewportWidth - edgeMargin * 2);
+  const width = Math.min(preferredWidth, availableWidth);
+  const maxLeft = Math.max(edgeMargin, viewportWidth - width - edgeMargin);
+  const left = Math.min(maxLeft, Math.max(edgeMargin, triggerRect.right - width));
+
+  const top = Math.max(edgeMargin, Math.round(triggerRect.bottom + gap));
+  const availableHeight = Math.max(160, Math.round(viewportHeight - top - edgeMargin));
+  const maxHeight = Math.min(preferredMaxHeight, availableHeight);
+
+  return {
+    top,
+    left: Math.round(left),
+    width: Math.round(width),
+    maxHeight,
+  };
+}
+

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  computeAlertPopoverLayout,
   countUnreadAlerts,
   formatShareDeltaText,
   resolveAlertMapTarget,
@@ -124,4 +125,54 @@ describe("resolveAlertMapTarget", () => {
     ).toBeNull();
   });
 });
+
+describe("computeAlertPopoverLayout", () => {
+  it("clamps popover inside 375px and 768px viewports when bell wraps near left edge", () => {
+    const mobile = computeAlertPopoverLayout(
+      { left: 130, right: 168, bottom: 136 },
+      375,
+      667
+    );
+    expect(mobile.left).toBe(12);
+    expect(mobile.left + mobile.width).toBeLessThanOrEqual(375 - 12);
+    expect(mobile.top).toBe(144);
+
+    const tablet = computeAlertPopoverLayout(
+      { left: 150, right: 188, bottom: 96 },
+      768,
+      1024
+    );
+    expect(tablet.left).toBe(12);
+    expect(tablet.width).toBe(352);
+    expect(tablet.left + tablet.width).toBeLessThanOrEqual(768 - 12);
+    expect(tablet.top).toBe(104);
+  });
+
+  it("right-aligns to trigger on desktop 1280px when space allows and clamps near right edge", () => {
+    const desktop = computeAlertPopoverLayout(
+      { left: 1080, right: 1118, bottom: 50 },
+      1280,
+      800
+    );
+    expect(desktop.width).toBe(352);
+    expect(desktop.left).toBe(1118 - 352);
+    expect(desktop.left + desktop.width).toBe(1118);
+
+    const nearRightEdge = computeAlertPopoverLayout(
+      { left: 1238, right: 1276, bottom: 50 },
+      1280,
+      800
+    );
+    expect(nearRightEdge.left + nearRightEdge.width).toBeLessThanOrEqual(1280 - 12);
+    expect(nearRightEdge.maxHeight).toBe(420);
+
+    const shortViewport = computeAlertPopoverLayout(
+      { left: 130, right: 168, bottom: 136 },
+      375,
+      400
+    );
+    expect(shortViewport.top + shortViewport.maxHeight).toBeLessThanOrEqual(400 - 12);
+  });
+});
+
 

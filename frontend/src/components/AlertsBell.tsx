@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AlertCircle, Bell, Check, Loader2, MapPin, RefreshCw } from "lucide-react";
 import {
+  computeAlertPopoverLayout,
   countUnreadAlerts,
   formatShareDeltaText,
   markAlertRead,
+  type AlertPopoverLayout,
 } from "../lib/monitors";
 import type { RadarAlertResponse } from "../types/geopulse";
 
@@ -27,9 +29,31 @@ export function AlertsBell({
   const [open, setOpen] = useState(false);
   const [markingId, setMarkingId] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [popoverLayout, setPopoverLayout] = useState<AlertPopoverLayout | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
 
   const unreadCount = countUnreadAlerts(alerts);
+
+  const updatePopoverPosition = useCallback(() => {
+    const trigger = triggerRef.current;
+    if (!trigger) return;
+    const rect = trigger.getBoundingClientRect();
+    setPopoverLayout(
+      computeAlertPopoverLayout(rect, window.innerWidth, window.innerHeight)
+    );
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    updatePopoverPosition();
+    window.addEventListener("resize", updatePopoverPosition);
+    window.addEventListener("scroll", updatePopoverPosition, true);
+    return () => {
+      window.removeEventListener("resize", updatePopoverPosition);
+      window.removeEventListener("scroll", updatePopoverPosition, true);
+    };
+  }, [open, updatePopoverPosition]);
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
@@ -52,11 +76,12 @@ export function AlertsBell({
 
   const handleToggle = () => {
     const nextOpen = !open;
-    setOpen(nextOpen);
     if (nextOpen) {
+      updatePopoverPosition();
       setLocalError(null);
       onRefresh?.();
     }
+    setOpen(nextOpen);
   };
 
   const handleSelectAlert = async (alert: RadarAlertResponse) => {
@@ -82,6 +107,7 @@ export function AlertsBell({
   return (
     <div ref={wrapRef} className="relative">
       <button
+        ref={triggerRef}
         type="button"
         onClick={handleToggle}
         aria-expanded={open}
@@ -110,9 +136,19 @@ export function AlertsBell({
         <div
           role="region"
           aria-label="Daftar notifikasi radar"
-          className="absolute right-0 z-50 mt-2 w-[min(22rem,calc(100vw-2rem))] rounded-2xl border border-slate-200 bg-white p-2 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+          style={
+            popoverLayout
+              ? {
+                  top: `${popoverLayout.top}px`,
+                  left: `${popoverLayout.left}px`,
+                  width: `${popoverLayout.width}px`,
+                  maxHeight: `${popoverLayout.maxHeight}px`,
+                }
+              : undefined
+          }
+          className="fixed z-50 flex flex-col rounded-2xl border border-slate-200 bg-white p-2 shadow-xl dark:border-slate-700 dark:bg-slate-900"
         >
-          <div className="flex items-center justify-between gap-2 border-b border-slate-200/80 px-2 py-2 dark:border-slate-800">
+          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-200/80 px-2 py-2 dark:border-slate-800">
             <div>
               <h3 className="text-xs font-extrabold text-slate-900 dark:text-white">
                 Notifikasi Radar
@@ -167,7 +203,7 @@ export function AlertsBell({
               Belum ada notifikasi perubahan kompetitor untuk lokasi yang dipantau.
             </div>
           ) : (
-            <div className="mt-1.5 max-h-80 space-y-1 overflow-y-auto pr-0.5">
+            <div className="mt-1.5 min-h-0 flex-1 space-y-1 overflow-y-auto pr-0.5">
               {alerts.map((alert) => {
                 const isUnread = alert.read_at === null;
                 const isMarking = markingId === alert.id;
