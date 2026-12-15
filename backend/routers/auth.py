@@ -1,0 +1,359 @@
+"""Authentication routes: email/password, magic link, Google OAuth, refresh & logout."""
+
+from __future__ import annotations
+
+import logging
+import os
+import smtplib
+from datetime import datetime, timedelta, timezone
+from email.message import EmailMessage
+from typing import Any
+from urllib.parse import urlencode
+
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from sqlalchemy import select, update
+from sqlalchemy.orm import Session
+
+from backend.auth import (
+    ACCESS_TOKEN_EXPIRE_SECONDS,
+    REFRESH_COOKIE_NAME,
+    clear_refresh_cookie,
+    create_access_token,
+    create_refresh_token,
+    decode_token,
+    generate_magic_link_token,
+    get_current_user,
+    hash_password,
+    hash_token,
+    set_refresh_cookie,
+    verify_password,
+)
+from backend.db import get_db
+from backend.models import MagicLinkToken, User
+from backend.schemas import (
+    AuthTokenResponse,
+    GoogleAuthRequest,
+    LoginRequest,
+    LogoutResponse,
+    MagicLinkRequest,
+    MagicLinkRequestResponse,
+    MagicLinkVerifyRequest,
+    RegisterRequest,
+    UserResponse,
+)
+
+logger = logging.getLogger(__name__)
+
+MAGIC_LINK_EXPIRE_MINUTES = 15
+
+router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
+
+
+def _issue_session_response(response: Response, user: User) -> AuthTokenResponse:
+    access_token = create_access_token(user)
+    refresh_token = create_refresh_token(user)
+    set_refresh_cookie(response, refresh_token)
+    return AuthTokenResponse(
+        access_token=access_token,
+        expires_in=ACCESS_TOKEN_EXPIRE_SECONDS,
+        user=UserResponse.model_validate(user),
+    )
+
+
+def send_magic_link_email(email: str, token: str) -> None:
+    """Send a single-use magic-link login URL via configured email provider or log in dev."""
+    base_url = os.getenv("APP_BASE_URL", "http://localhost:5173").rstrip("/")
+    magic_url = f"{base_url}/auth/magic-link?{urlencode({'token': token})}"
+    subject = "Tautan Masuk LokaPas Surakarta"
+    body = (
+        "Halo,\n\n"
+        "Klik tautan berikut untuk masuk ke akun LokaPas Anda (berlaku 15 menit):\n"
+        f"{magic_url}\n\n"
+        "Jika Anda tidak meminta tautan ini, abaikan email ini."
+    )
+
+    resend_api_key = os.getenv("RESEND_API_KEY", "").strip()
+    from_email = os.getenv("EMAIL_FROM", "LokaPas <noreply@lokapas.thearinazs.my.id>").strip()
+    if resend_api_key:
+        resp = httpx.post(
+            "https://api.resend.com/emails",
+            headers={"Authorization": f"Bearer {resend_api_key}"},
+            json={
+                "from": from_email,
+                "to": [email],
+                "subject": subject,
+                "text": body,
+            },
+            timeout=5.0,
+        )
+        if resp.status_code >= 400:
+            logger.error("Failed to send magic-link email via Resend (status=%s)", resp.status_code)
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Gagal mengirim email tautan masuk.",
+            )
+        return
+
+    smtp_host = os.getenv("SMTP_HOST", "").strip()
+    if smtp_host:
+        smtp_port = int(os.getenv("SMTP_PORT", "587"))
+        smtp_user = os.getenv("SMTP_USER", "").strip()
+        smtp_password = os.getenv("SMTP_PASSWORD", "").strip()
+        msg = EmailMessage()
+        msg["Subject"] = subject
+        msg["From"] = from_email
+        msg["To"] = email
+        msg.set_content(body)
+        with smtplib.SMTP(smtp_host, smtp_port, timeout=10) as client:
+            if os.getenv("SMTP_STARTTLS", "true").strip().lower() in {"1", "true", "yes"}:
+                client.starttls()
+            if smtp_user and smtp_password:
+                client.login(smtp_user, smtp_password)
+            client.send_message(msg)
+        return
+
+    logger.info("Magic link generated for %s (no email provider configured; skipping delivery).", email)
+
+
+def verify_google_id_token(id_token: str) -> dict[str, Any]:
+    """Verify a Google OAuth ID token against Google's tokeninfo endpoint."""
+    try:
+        resp = httpx.get(
+            "https://oauth2.googleapis.com/tokeninfo",
+            params={"id_token": id_token},
+            timeout=5.0,
+        )
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Layanan verifikasi Google tidak dapat dijangkau.",
+        ) from exc
+
+    if resp.status_code != 200:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token Google tidak valid.",
+        )
+
+    claims = resp.json()
+    email_verified = str(claims.get("email_verified", "")).lower() == "true"
+    if not claims.get("sub") or not claims.get("email") or not email_verified:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Klaim akun Google tidak lengkap atau email belum terverifikasi.",
+        )
+
+    expected_aud = os.getenv("GOOGLE_CLIENT_ID", "").strip()
+    if expected_aud and claims.get("aud") != expected_aud:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Audience token Google tidak sesuai.",
+        )
+
+    return claims
+
+
+@router.post("/register", response_model=AuthTokenResponse, status_code=status.HTTP_201_CREATED)
+def register(
+    payload: RegisterRequest,
+    response: Response,
+    db: Session = Depends(get_db),
+) -> AuthTokenResponse:
+    """Register a new email + Argon2id password account."""
+    existing = db.scalar(select(User).where(User.email == payload.email))
+    if existing is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Email sudah terdaftar. Silakan masuk.",
+        )
+
+    user = User(
+        email=payload.email,
+        full_name=payload.full_name.strip(),
+        auth_provider="email",
+        password_hash=hash_password(payload.password),
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    return _issue_session_response(response, user)
+
+
+@router.post("/login", response_model=AuthTokenResponse)
+def login(
+    payload: LoginRequest,
+    response: Response,
+    db: Session = Depends(get_db),
+) -> AuthTokenResponse:
+    """Authenticate an existing email/password account."""
+    user = db.scalar(select(User).where(User.email == payload.email))
+    if user is None or not user.password_hash or not verify_password(payload.password, user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Email atau kata sandi salah.",
+        )
+    return _issue_session_response(response, user)
+
+
+@router.post("/magic-link", response_model=MagicLinkRequestResponse, status_code=status.HTTP_202_ACCEPTED)
+def request_magic_link(
+    payload: MagicLinkRequest,
+    db: Session = Depends(get_db),
+) -> MagicLinkRequestResponse:
+    """Issue a single-use SHA-256 hashed magic-link login token."""
+    user = db.scalar(select(User).where(User.email == payload.email))
+    raw_token = generate_magic_link_token()
+    record = MagicLinkToken(
+        user_id=user.id if user is not None else None,
+        email=payload.email,
+        token_hash=hash_token(raw_token),
+        expires_at=datetime.now(timezone.utc) + timedelta(minutes=MAGIC_LINK_EXPIRE_MINUTES),
+    )
+    db.add(record)
+    db.commit()
+
+    send_magic_link_email(payload.email, raw_token)
+    return MagicLinkRequestResponse(
+        status="sent",
+        message="Tautan masuk telah dikirim ke email Anda.",
+    )
+
+
+@router.post("/magic-link/verify", response_model=AuthTokenResponse)
+def verify_magic_link(
+    payload: MagicLinkVerifyRequest,
+    response: Response,
+    db: Session = Depends(get_db),
+) -> AuthTokenResponse:
+    """Verify and consume a single-use magic-link token."""
+    now = datetime.now(timezone.utc)
+    token_hash = hash_token(payload.token)
+    record = db.scalar(select(MagicLinkToken).where(MagicLinkToken.token_hash == token_hash))
+    if record is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Tautan masuk tidak valid.",
+        )
+
+    if record.consumed_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Tautan masuk sudah digunakan.",
+        )
+
+    expires_at = record.expires_at
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if expires_at <= now:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Tautan masuk telah kedaluwarsa.",
+        )
+
+    consumed = db.execute(
+        update(MagicLinkToken)
+        .where(MagicLinkToken.id == record.id, MagicLinkToken.consumed_at.is_(None))
+        .values(consumed_at=now)
+    )
+    if consumed.rowcount != 1:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Tautan masuk sudah digunakan.",
+        )
+
+    user = db.get(User, record.user_id) if record.user_id else None
+    if user is None:
+        user = db.scalar(select(User).where(User.email == record.email))
+    if user is None:
+        user = User(
+            email=record.email,
+            full_name="",
+            auth_provider="email",
+        )
+        db.add(user)
+        db.flush()
+
+    if record.user_id is None:
+        db.execute(
+            update(MagicLinkToken)
+            .where(MagicLinkToken.id == record.id)
+            .values(user_id=user.id)
+        )
+
+    db.commit()
+    db.refresh(user)
+    return _issue_session_response(response, user)
+
+
+@router.post("/google", response_model=AuthTokenResponse)
+def google_oauth(
+    payload: GoogleAuthRequest,
+    response: Response,
+    db: Session = Depends(get_db),
+) -> AuthTokenResponse:
+    """Authenticate or register a user via verified Google OAuth ID token."""
+    claims = verify_google_id_token(payload.id_token)
+    google_sub = str(claims["sub"])
+    email = str(claims["email"]).strip().lower()
+    full_name = str(claims.get("name") or "").strip()
+
+    user = db.scalar(select(User).where(User.google_sub == google_sub))
+    if user is None:
+        user = db.scalar(select(User).where(User.email == email))
+        if user is not None:
+            user.google_sub = google_sub
+            if not user.full_name and full_name:
+                user.full_name = full_name
+        else:
+            user = User(
+                email=email,
+                full_name=full_name,
+                auth_provider="google",
+                google_sub=google_sub,
+            )
+            db.add(user)
+    elif not user.full_name and full_name:
+        user.full_name = full_name
+
+    db.commit()
+    db.refresh(user)
+    return _issue_session_response(response, user)
+
+
+@router.post("/refresh", response_model=AuthTokenResponse)
+def refresh_session(
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+) -> AuthTokenResponse:
+    """Issue a new short-lived access token using the HttpOnly refresh cookie."""
+    refresh_token = request.cookies.get(REFRESH_COOKIE_NAME)
+    if not refresh_token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Refresh token tidak ditemukan.",
+        )
+
+    payload = decode_token(refresh_token, expected_type="refresh")
+    user = db.get(User, str(payload["sub"]))
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Akun tidak ditemukan.",
+        )
+    return _issue_session_response(response, user)
+
+
+@router.post("/logout", response_model=LogoutResponse)
+def logout(response: Response) -> LogoutResponse:
+    """Clear the HttpOnly refresh token cookie."""
+    clear_refresh_cookie(response)
+    return LogoutResponse(status="ok")
+
+
+@router.get("/me", response_model=UserResponse)
+def me(current_user: User = Depends(get_current_user)) -> UserResponse:
+    """Return the authenticated user's profile."""
+    return UserResponse.model_validate(current_user)

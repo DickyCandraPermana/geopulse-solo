@@ -2,9 +2,23 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from datetime import datetime
+import re
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+
+_EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def _normalize_and_validate_email(value: str) -> str:
+    cleaned = value.strip().lower()
+    if len(cleaned) > 320 or not _EMAIL_PATTERN.match(cleaned):
+        raise ValueError("Format email tidak valid.")
+    return cleaned
+
+
+NormalizedEmail = Annotated[str, AfterValidator(_normalize_and_validate_email)]
 
 CategoryType = Literal["coffee_shop", "laundry", "minimarket"]
 
@@ -204,3 +218,54 @@ class SearchResultItem(BaseModel):
     h3_id: str
     lat: float
     lon: float
+
+
+class UserResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    email: str
+    full_name: str
+    auth_provider: Literal["email", "google"]
+    notification_email_enabled: bool
+    created_at: datetime
+
+
+class AuthTokenResponse(BaseModel):
+    access_token: str
+    token_type: Literal["bearer"] = "bearer"
+    expires_in: int
+    user: UserResponse
+
+
+class RegisterRequest(BaseModel):
+    email: NormalizedEmail
+    password: str = Field(min_length=8, max_length=128)
+    full_name: str = Field(default="", max_length=200)
+
+
+class LoginRequest(BaseModel):
+    email: NormalizedEmail
+    password: str = Field(min_length=1, max_length=128)
+
+
+class MagicLinkRequest(BaseModel):
+    email: NormalizedEmail
+    full_name: str = Field(default="", max_length=200)
+
+
+class MagicLinkRequestResponse(BaseModel):
+    status: Literal["sent"] = "sent"
+    message: str
+
+
+class MagicLinkVerifyRequest(BaseModel):
+    token: str = Field(min_length=10, max_length=512)
+
+
+class GoogleAuthRequest(BaseModel):
+    id_token: str = Field(min_length=10)
+
+
+class LogoutResponse(BaseModel):
+    status: Literal["ok"] = "ok"

@@ -11,6 +11,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from backend.db import _resolve_session_factory, init_db
+from backend.routers import auth as auth_router
 from backend.schemas import (
     BoundaryResponse,
     CategoryMetrics,
@@ -35,6 +37,7 @@ service = SpatialService(DB_PATH)
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    init_db(engine=_resolve_session_factory().kw["bind"])
     yield
     service.close()
 
@@ -136,6 +139,9 @@ def counterfactual(payload: CounterfactualRequest) -> CounterfactualResponse:
     if res is None:
         raise HTTPException(status_code=404, detail="No counterfactual candidate found within shift radius.")
     return res
+
+
+app.include_router(auth_router.router)
 
 
 if (FRONTEND_DIST / "index.html").is_file():
