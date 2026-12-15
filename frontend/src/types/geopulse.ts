@@ -425,3 +425,41 @@ export interface RadarAlertResponse {
   created_at: string;
 }
 
+export interface ForecastHistoryPoint {
+  snapshot_id: string;
+  snapshot_date: string;
+  target_count: number;
+  post_entry_market_share: number;
+  suitability_score: number;
+  net_feasibility: number;
+}
+
+export interface ForecastHorizonPoint {
+  horizon_months: number;
+  target_count_p10: number;
+  target_count_p50: number;
+  target_count_p90: number;
+  share_p10: number;
+  share_p50: number;
+  share_p90: number;
+}
+
+export interface ForecastValidationSummary {
+  model_name: string;
+  backtest_smape: number;
+  naive_smape: number;
+  directional_accuracy: number;
+  n_periods: number;
+  is_validated: boolean;
+}
+
+export interface ForecastResponse {
+  h3_id: string;
+  category: CategoryType;
+  forecast_available: boolean;
+  reason: string;
+  history: ForecastHistoryPoint[];
+  horizons: ForecastHorizonPoint[];
+  validation: ForecastValidationSummary | null;
+}
+

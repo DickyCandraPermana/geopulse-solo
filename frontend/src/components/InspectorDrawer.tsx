@@ -48,6 +48,7 @@ import type {
   UserResponse,
 } from "../types/geopulse";
 import { CounterfactualCard } from "./CounterfactualCard";
+import { ForecastPanel } from "./ForecastPanel";
 import { ShapWaterfallChart } from "./ShapWaterfallChart";
 
 interface Props {
@@ -130,7 +131,7 @@ export function InspectorDrawer({
   onOpenProjects,
 }: Props) {
   const [copiedWa, setCopiedWa] = useState(false);
-  const [activeTab, setActiveTab] = useState<"analisis" | "sekitar">("analisis");
+  const [activeTab, setActiveTab] = useState<"analisis" | "proyeksi" | "sekitar">("analisis");
   const [poiFilter, setPoiFilter] = useState<"ALL" | "COMPETITOR" | "DEMAND">("ALL");
   const [expandedPoiId, setExpandedPoiId] = useState<string | null>(null);
 
@@ -557,7 +558,7 @@ export function InspectorDrawer({
 
             {/* Segmented Detail Tabs */}
             <div
-              className="no-print grid grid-cols-2 gap-1 rounded-xl bg-slate-200/70 p-1 dark:bg-slate-900"
+              className="no-print grid grid-cols-3 gap-1 rounded-xl bg-slate-200/70 p-1 dark:bg-slate-900"
               role="tablist"
               aria-label="Detail lokasi"
             >
@@ -566,7 +567,7 @@ export function InspectorDrawer({
                 role="tab"
                 aria-selected={activeTab === "analisis"}
                 onClick={() => setActiveTab("analisis")}
-                className={`min-h-[36px] rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                className={`min-h-[44px] sm:min-h-[36px] cursor-pointer rounded-lg px-2 py-1.5 text-[11px] font-semibold leading-tight transition ${
                   activeTab === "analisis"
                     ? "bg-white text-slate-900 shadow-2xs dark:bg-slate-800 dark:text-white"
                     : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200"
@@ -577,9 +578,22 @@ export function InspectorDrawer({
               <button
                 type="button"
                 role="tab"
+                aria-selected={activeTab === "proyeksi"}
+                onClick={() => setActiveTab("proyeksi")}
+                className={`min-h-[44px] sm:min-h-[36px] cursor-pointer rounded-lg px-2 py-1.5 text-[11px] font-semibold leading-tight transition ${
+                  activeTab === "proyeksi"
+                    ? "bg-white text-teal-800 shadow-2xs dark:bg-slate-800 dark:text-teal-300"
+                    : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200"
+                }`}
+              >
+                Proyeksi 3-12 Bulan
+              </button>
+              <button
+                type="button"
+                role="tab"
                 aria-selected={activeTab === "sekitar"}
                 onClick={() => setActiveTab("sekitar")}
-                className={`min-h-[36px] rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                className={`min-h-[44px] sm:min-h-[36px] cursor-pointer rounded-lg px-2 py-1.5 text-[11px] font-semibold leading-tight transition ${
                   activeTab === "sekitar"
                     ? "bg-white text-slate-900 shadow-2xs dark:bg-slate-800 dark:text-white"
                     : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200"
@@ -665,7 +679,15 @@ export function InspectorDrawer({
               />
             </div>
 
-            {/* Tab 2: Sekitar & Sewa (also printed) */}
+            {/* Tab 2: Proyeksi 3-12 Bulan (also printed) */}
+            <div className={`space-y-3.5 ${activeTab === "proyeksi" ? "block" : "hidden print:block"}`}>
+              <ForecastPanel
+                h3Id={inspection.h3_id}
+                category={inspection.category}
+              />
+            </div>
+
+            {/* Tab 3: Sekitar & Sewa (also printed) */}
             <div className={`space-y-3.5 ${activeTab === "sekitar" ? "block" : "hidden print:block"}`}>
               {/* Official Pemkot Surakarta Zoning & Property Lookup */}
               {(() => {
