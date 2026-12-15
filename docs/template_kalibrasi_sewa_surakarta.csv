@@ -1,0 +1,11 @@
+sample_id,tanggal_catat,tipe_aset,perwali_zona,kecamatan,kelurahan_atau_koridor,luas_tanah_m2,luas_bangunan_m2,harga_juta,satuan,sumber_portal,status_verifikasi,catatan
+REF-01,2026-12-13,ruang_usaha,Zona A,Laweyan,Jl. Slamet Riyadi / Penumping,,462,400,juta_per_tahun,Rumah123 (web search),web_ref_indikatif,Ruang usaha 1 lt koridor utama Slamet Riyadi
+REF-02,2026-12-13,ruko,Zona A,Laweyan,Sekitar Solo Square / Laweyan,330,450,135,juta_per_tahun,99.co (web search),web_ref_indikatif,Ruko 2 lt strategis
+REF-03,2026-12-13,ruko,Zona B,Banjarsari,Sekitar Manahan,116,125,53,juta_per_tahun,Rumah123 (web search),web_ref_indikatif,Ruko 2 lt siap pakai dekat Manahan
+REF-04,2026-12-13,ruko,Zona B,Jebres,Jl. RE Martadinata / Jagalan,55,117,55,juta_per_tahun,99.co (web search),web_ref_indikatif,Ruko 2 lt koridor RE Martadinata
+REF-05,2026-12-13,ruko,Zona B,Pasar Kliwon,Jl. Veteran / Gajahan,,,95,juta_per_tahun,Rumah123 (web search),web_ref_indikatif,Titik tengah kisaran ruko 2-3 lt 90-100 jt/thn
+REF-06,2026-12-13,ruko_kecil,Zona C,Pasar Kliwon,Pasar Kliwon (unit kecil),,,28.5,juta_per_tahun,Brighton (web search),web_ref_indikatif,Titik tengah kisaran 22-35 jt/thn
+REF-07,2026-12-13,ruko,Zona C,Jebres,Mojosongo / tepi jalan raya,,190,52,juta_per_tahun,Pinhome (web search),web_ref_indikatif,Titik tengah kisaran 39-65 jt/thn (LB 180-200 m2)
+REF-08,2026-12-13,ruko,Zona C,Banjarsari,Purwosari / Mangkubumen,,,55,juta_per_tahun,Pinhome / 99.co (web search),web_ref_indikatif,Titik tengah kisaran ruko 1-1.5 lt 50-60 jt/thn
+REF-09,2026-12-13,tanah_dijual,Zona D,Banjarsari,Kadipiro / Ngipang,,,2.2,juta_per_m2,Rumah123 / 99.co (web search),web_ref_indikatif,Titik tengah kisaran 1.7-2.75 jt/m2
+REF-10,2026-12-13,tanah_dijual,Zona C,Serengan,Danukusuman (dalam permukiman),,,5.0,juta_per_m2,Lamudi (web search),web_ref_indikatif,Properti hitung tanah lingkungan permukiman
