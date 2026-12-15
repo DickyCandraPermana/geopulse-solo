@@ -160,8 +160,12 @@ def _serialize_project(
 
 
 def _resolve_baseline_snapshot_id(spatial_service: SpatialService, category: str) -> str:
-    """Resolve active DuckDB snapshot timestamp for category, falling back to UTC date."""
+    """Resolve active DuckDB snapshot ID for category, falling back to updated_at or UTC date."""
     try:
+        if hasattr(spatial_service, "get_latest_snapshot_id"):
+            snapshot_id = str(spatial_service.get_latest_snapshot_id() or "").strip()
+            if snapshot_id:
+                return snapshot_id
         for metric in spatial_service.get_categories_metrics():
             if metric.category == category and metric.updated_at:
                 cleaned = str(metric.updated_at).strip()

@@ -455,3 +455,173 @@ class ProjectResponse(BaseModel):
     locations: list[ProjectLocationResponse] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
+
+
+OverrideStatus = Literal["closed", "misclassified", "verified"]
+
+
+def _reject_null_value(value: Any, msg: str) -> Any:
+    if value is None:
+        raise ValueError(msg)
+    return value
+
+
+class MonitorCreate(BaseModel):
+    h3_id: str = Field(min_length=1, max_length=32)
+    category: CategoryType
+    label: str = Field(min_length=1, max_length=255)
+    lat: Optional[float] = Field(default=None, ge=-90.0, le=90.0)
+    lon: Optional[float] = Field(default=None, ge=-180.0, le=180.0)
+    radius_m: int = Field(default=1000, ge=200, le=5000)
+    alert_enabled: bool = True
+    min_share_drop_pct: float = Field(default=2.0, ge=0.0, le=100.0)
+
+    _clean_h3_id = field_validator("h3_id", mode="before")(_normalize_h3_id)
+    _strip_label = field_validator("label", mode="before")(_normalize_location_label)
+
+
+class MonitorUpdate(BaseModel):
+    label: Optional[str] = Field(default=None, min_length=1, max_length=255)
+    radius_m: Optional[int] = Field(default=None, ge=200, le=5000)
+    alert_enabled: Optional[bool] = None
+    min_share_drop_pct: Optional[float] = Field(default=None, ge=0.0, le=100.0)
+    is_active: Optional[bool] = None
+
+    _strip_label = field_validator("label", mode="before")(_normalize_location_label)
+
+    @field_validator("radius_m", mode="before")
+    @classmethod
+    def _reject_null_radius(cls, value: Any) -> Any:
+        return _reject_null_value(value, "Radius pantauan tidak boleh kosong.")
+
+    @field_validator("alert_enabled", mode="before")
+    @classmethod
+    def _reject_null_alert_enabled(cls, value: Any) -> Any:
+        return _reject_null_value(value, "Status pengingat tidak boleh kosong.")
+
+    @field_validator("min_share_drop_pct", mode="before")
+    @classmethod
+    def _reject_null_min_drop(cls, value: Any) -> Any:
+        return _reject_null_value(value, "Ambang penurunan pangsa tidak boleh kosong.")
+
+    @field_validator("is_active", mode="before")
+    @classmethod
+    def _reject_null_is_active(cls, value: Any) -> Any:
+        return _reject_null_value(value, "Status aktif pantauan tidak boleh kosong.")
+
+
+class MonitorResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    user_id: str
+    project_location_id: Optional[str] = None
+    h3_id: str
+    category: CategoryType
+    label: str
+    lat: float
+    lon: float
+    radius_m: int
+    baseline_snapshot_id: Optional[str] = None
+    alert_enabled: bool
+    is_active: bool
+    min_share_drop_pct: float
+    last_checked_snapshot_id: Optional[str] = None
+    created_at: datetime
+
+
+class PoiOverrideRequest(BaseModel):
+    poi_id: str = Field(min_length=1, max_length=255)
+    override_status: OverrideStatus
+    note: str = Field(default="", max_length=2000)
+
+    @field_validator("poi_id", mode="before")
+    @classmethod
+    def _clean_poi_id(cls, value: Any) -> Any:
+        return _require_non_empty_text(
+            value,
+            empty_msg="ID POI tidak boleh kosong.",
+            blank_msg="ID POI wajib diisi.",
+        )
+
+    @field_validator("note", mode="before")
+    @classmethod
+    def _clean_override_note(cls, value: Any) -> Any:
+        return _clean_non_null_text(value, empty_msg="Catatan override tidak boleh kosong.")
+
+
+class PoiOverrideResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    monitored_location_id: str
+    poi_id: str
+    override_status: OverrideStatus
+    note: str
+    created_at: datetime
+
+
+class RadarPoiItem(BaseModel):
+    poi_id: str
+    name: str
+    role: Literal["COMPETITOR", "DEMAND"]
+    sub_category: str
+    lat: float
+    lon: float
+    distance_m: float
+    source: str = ""
+    confidence: float = 0.0
+    override_status: Optional[OverrideStatus] = None
+
+
+class SnapshotCellMetricItem(BaseModel):
+    snapshot_id: str
+    h3_id: str
+    category: CategoryType
+    suitability_score: float
+    cannibalization_risk: float
+    post_entry_market_share: float
+    net_feasibility: float
+    target_count: int
+    comp_count_1km_lto: int
+    demand_pull_2km: float
+    non_target_pois: int
+    kos_dorm_count: int
+    viirs_ntl: float
+
+
+class MonitorRadarResponse(BaseModel):
+    monitor: MonitorResponse
+    status: Literal["waiting_next_snapshot", "active"]
+    status_message: str
+    latest_snapshot_id: str
+    baseline_snapshot_id: Optional[str] = None
+    comparison_snapshot_id: Optional[str] = None
+    effective_market_share: float
+    baseline_market_share_current_raw: float
+    baseline_market_share: Optional[float] = None
+    share_delta_pct: Optional[float] = None
+    new_competitors_count: int = 0
+    lost_competitors_count: int = 0
+    new_pois: list[RadarPoiItem] = Field(default_factory=list)
+    closed_pois: list[RadarPoiItem] = Field(default_factory=list)
+    current_pois: list[RadarPoiItem] = Field(default_factory=list)
+    overrides: list[PoiOverrideResponse] = Field(default_factory=list)
+    history: list[SnapshotCellMetricItem] = Field(default_factory=list)
+
+
+class RadarAlertResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    monitored_location_id: str
+    monitor_label: str = ""
+    from_snapshot_id: str
+    to_snapshot_id: str
+    new_competitors_count: int
+    lost_competitors_count: int
+    share_delta_pct: float
+    payload: dict[str, Any] = Field(default_factory=dict)
+    read_at: Optional[datetime] = None
+    sent_email_at: Optional[datetime] = None
+    created_at: datetime

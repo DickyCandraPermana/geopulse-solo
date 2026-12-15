@@ -17,6 +17,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -205,3 +206,79 @@ class MonitoredLocation(Base):
 
     user: Mapped["User"] = relationship(back_populates="monitored_locations")
     project_location: Mapped[Optional["ProjectLocation"]] = relationship(back_populates="monitored_location")
+    overrides: Mapped[list["PoiUserOverride"]] = relationship(
+        back_populates="monitored_location",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+    alerts: Mapped[list["RadarAlert"]] = relationship(
+        back_populates="monitored_location",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+
+class PoiUserOverride(Base):
+    """Per-monitor private user override for POI status without mutating DuckDB."""
+
+    __tablename__ = "poi_user_overrides"
+    __table_args__ = (
+        CheckConstraint(
+            "override_status IN ('closed', 'misclassified', 'verified')",
+            name="ck_poi_user_overrides_status",
+        ),
+        UniqueConstraint("monitored_location_id", "poi_id", name="uq_poi_user_overrides_monitor_poi"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_uuid)
+    monitored_location_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("monitored_locations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    poi_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    override_status: Mapped[str] = mapped_column(String(32), nullable=False)
+    note: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+    monitored_location: Mapped["MonitoredLocation"] = relationship(back_populates="overrides")
+
+
+class RadarAlert(Base):
+    """Persisted snapshot-diff alert record generated for a monitored location."""
+
+    __tablename__ = "radar_alerts"
+    __table_args__ = (
+        UniqueConstraint(
+            "monitored_location_id",
+            "from_snapshot_id",
+            "to_snapshot_id",
+            name="uq_radar_alerts_monitor_snapshots",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_uuid)
+    monitored_location_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("monitored_locations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    from_snapshot_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    to_snapshot_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    new_competitors_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    lost_competitors_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    share_delta_pct: Mapped[float] = mapped_column(
+        Float, nullable=False, default=0.0, server_default=text("0.0")
+    )
+    payload_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}", server_default="{}")
+    read_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    sent_email_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+    monitored_location: Mapped["MonitoredLocation"] = relationship(back_populates="alerts")
