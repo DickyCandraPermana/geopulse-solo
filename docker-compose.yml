@@ -1,8 +1,32 @@
 services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: geopulse-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-geopulse}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-geopulse}
+      POSTGRES_DB: ${POSTGRES_DB:-geopulse}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-geopulse} -d ${POSTGRES_DB:-geopulse}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
   geopulse:
     build: .
     container_name: geopulse-solo
     restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://geopulse:geopulse@postgres:5432/geopulse}
     ports:
       - "127.0.0.1:8100:8000"
     mem_limit: 512m
+
+volumes:
+  postgres_data:
