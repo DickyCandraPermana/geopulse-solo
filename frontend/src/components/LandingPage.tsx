@@ -15,6 +15,10 @@ import {
   TrendingUp,
 } from "lucide-react";
 import { BRAND, CATEGORY_UI } from "../config/brand";
+import {
+  ENABLED_CATEGORIES,
+  isSingleCategoryMode,
+} from "../config/categories";
 import { fetchHexgrid, searchLocations } from "../lib/api";
 import type {
   CategoryMetrics,
@@ -67,8 +71,8 @@ export function LandingPage({
   onOpenWorkspace,
   onOpenDataModal,
 }: Props) {
-  const [heroCategory, setHeroCategory] = useState<CategoryType>("coffee_shop");
-  const [showcaseCategory, setShowcaseCategory] = useState<CategoryType>("coffee_shop");
+  const [heroCategory, setHeroCategory] = useState<CategoryType>(ENABLED_CATEGORIES[0]);
+  const [showcaseCategory, setShowcaseCategory] = useState<CategoryType>(ENABLED_CATEGORIES[0]);
 
   const [query, setQuery] = useState("");
   const [searchResults, setSearchResults] = useState<SearchResultItem[]>([]);
@@ -167,7 +171,17 @@ export function LandingPage({
   const categoryList: CategoryType[] =
     categories.length > 0
       ? categories.map((c) => c.category)
-      : ["coffee_shop", "laundry", "minimarket"];
+      : ENABLED_CATEGORIES;
+  const categoryKey = categoryList.join(",");
+  const singleCategoryMode = isSingleCategoryMode(categoryList);
+
+  useEffect(() => {
+    const allowed = categoryKey.split(",") as CategoryType[];
+    const fallback = allowed[0];
+    if (!fallback) return;
+    setHeroCategory((prev) => (allowed.includes(prev) ? prev : fallback));
+    setShowcaseCategory((prev) => (allowed.includes(prev) ? prev : fallback));
+  }, [categoryKey]);
 
   const handleInstantSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -252,29 +266,51 @@ export function LandingPage({
               >
                 <div>
                   <div className="mb-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
-                    1. Pilih jenis usaha yang ingin dibuka
+                    {singleCategoryMode
+                      ? "1. Jenis usaha yang dianalisis"
+                      : "1. Pilih jenis usaha yang ingin dibuka"}
                   </div>
-                  <div className="grid grid-cols-3 gap-2">
-                    {categoryList.map((cat) => {
-                      const active = heroCategory === cat;
+                  {singleCategoryMode ? (
+                    (() => {
+                      const cat = categoryList[0] ?? "coffee_shop";
                       const Icon = CATEGORY_ICONS[cat];
                       return (
-                        <button
-                          key={cat}
-                          type="button"
-                          onClick={() => setHeroCategory(cat)}
-                          className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition ${
-                            active
-                              ? "bg-teal-600 text-white shadow-xs"
-                              : "border border-slate-200 bg-stone-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-                          }`}
-                        >
-                          <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <div className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-teal-50 px-3.5 py-2 text-xs font-semibold text-teal-800 ring-1 ring-teal-200 dark:bg-teal-500/15 dark:text-teal-200 dark:ring-teal-500/30">
+                          <Icon className="h-3.5 w-3.5 shrink-0 text-teal-600 dark:text-teal-400" aria-hidden="true" />
                           <span>{CATEGORY_UI[cat].label}</span>
-                        </button>
+                          <span className="text-[11px] font-normal text-teal-700/80 dark:text-teal-300/80">
+                            · {CATEGORY_UI[cat].shortDesc}
+                          </span>
+                        </div>
                       );
-                    })}
-                  </div>
+                    })()
+                  ) : (
+                    <div
+                      className={`grid gap-2 ${
+                        categoryList.length === 2 ? "grid-cols-2" : "grid-cols-3"
+                      }`}
+                    >
+                      {categoryList.map((cat) => {
+                        const active = heroCategory === cat;
+                        const Icon = CATEGORY_ICONS[cat];
+                        return (
+                          <button
+                            key={cat}
+                            type="button"
+                            onClick={() => setHeroCategory(cat)}
+                            className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition ${
+                              active
+                                ? "bg-teal-600 text-white shadow-xs"
+                                : "border border-slate-200 bg-stone-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                            }`}
+                          >
+                            <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            <span>{CATEGORY_UI[cat].label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
 
                 <div ref={searchWrapRef} className="relative">
@@ -531,25 +567,38 @@ export function LandingPage({
               </p>
             </div>
 
-            <div className="flex items-center gap-1 rounded-xl bg-slate-200/70 p-1 dark:bg-slate-900">
-              {categoryList.map((cat) => {
-                const active = showcaseCategory === cat;
+            {singleCategoryMode ? (
+              (() => {
+                const cat = categoryList[0] ?? "coffee_shop";
+                const Icon = CATEGORY_ICONS[cat];
                 return (
-                  <button
-                    key={cat}
-                    type="button"
-                    onClick={() => setShowcaseCategory(cat)}
-                    className={`min-h-[38px] rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
-                      active
-                        ? "bg-white text-slate-900 shadow-xs dark:bg-teal-600 dark:text-white"
-                        : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
-                    }`}
-                  >
-                    {CATEGORY_UI[cat].label}
-                  </button>
+                  <div className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-teal-50 px-3.5 py-1.5 text-xs font-semibold text-teal-800 ring-1 ring-teal-200 dark:bg-teal-500/15 dark:text-teal-200 dark:ring-teal-500/30">
+                    <Icon className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400" aria-hidden="true" />
+                    <span>{CATEGORY_UI[cat].label}</span>
+                  </div>
                 );
-              })}
-            </div>
+              })()
+            ) : (
+              <div className="flex items-center gap-1 rounded-xl bg-slate-200/70 p-1 dark:bg-slate-900">
+                {categoryList.map((cat) => {
+                  const active = showcaseCategory === cat;
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setShowcaseCategory(cat)}
+                      className={`min-h-[38px] rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+                        active
+                          ? "bg-white text-slate-900 shadow-xs dark:bg-teal-600 dark:text-white"
+                          : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
+                      }`}
+                    >
+                      {CATEGORY_UI[cat].label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           <div className="mt-6 grid gap-5 md:grid-cols-2">

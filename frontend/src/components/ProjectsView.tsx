@@ -18,6 +18,10 @@ import {
 } from "lucide-react";
 import { BRAND, CATEGORY_UI } from "../config/brand";
 import {
+  ENABLED_CATEGORIES,
+  isSingleCategoryMode,
+} from "../config/categories";
+import {
   createProject,
   deleteProject,
   deleteProjectLocation,
@@ -494,7 +498,7 @@ export function ProjectsView({
 }: Props) {
   const [showNewForm, setShowNewForm] = useState(false);
   const [newName, setNewName] = useState("");
-  const [newCategory, setNewCategory] = useState<CategoryType>("coffee_shop");
+  const [newCategory, setNewCategory] = useState<CategoryType>(ENABLED_CATEGORIES[0]);
   const [newNotes, setNewNotes] = useState("");
   const [creating, setCreating] = useState(false);
 
@@ -863,15 +867,23 @@ export function ProjectsView({
                       <label className="mb-1 block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
                         Kategori Usaha
                       </label>
-                      <select
-                        value={newCategory}
-                        onChange={(e) => setNewCategory(e.target.value as CategoryType)}
-                        className="min-h-[38px] w-full rounded-xl border border-slate-200 bg-stone-50/80 px-2.5 text-xs text-slate-900 focus:border-teal-600 focus:bg-white focus:outline-hidden dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                      >
-                        <option value="coffee_shop">{CATEGORY_UI.coffee_shop.label}</option>
-                        <option value="laundry">{CATEGORY_UI.laundry.label}</option>
-                        <option value="minimarket">{CATEGORY_UI.minimarket.label}</option>
-                      </select>
+                      {isSingleCategoryMode(ENABLED_CATEGORIES) ? (
+                        <div className="inline-flex min-h-[38px] w-full items-center rounded-xl border border-teal-200 bg-teal-50 px-3 text-xs font-semibold text-teal-800 dark:border-teal-500/30 dark:bg-teal-500/15 dark:text-teal-200">
+                          {CATEGORY_UI[ENABLED_CATEGORIES[0]].label}
+                        </div>
+                      ) : (
+                        <select
+                          value={newCategory}
+                          onChange={(e) => setNewCategory(e.target.value as CategoryType)}
+                          className="min-h-[38px] w-full rounded-xl border border-slate-200 bg-stone-50/80 px-2.5 text-xs text-slate-900 focus:border-teal-600 focus:bg-white focus:outline-hidden dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                        >
+                          {ENABLED_CATEGORIES.map((cat) => (
+                            <option key={cat} value={cat}>
+                              {CATEGORY_UI[cat].label}
+                            </option>
+                          ))}
+                        </select>
+                      )}
                     </div>
                     <div>
                       <label className="mb-1 block text-[11px] font-semibold text-slate-600 dark:text-slate-300">

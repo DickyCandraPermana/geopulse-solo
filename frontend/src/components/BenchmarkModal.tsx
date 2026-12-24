@@ -10,6 +10,10 @@ import {
   X,
 } from "lucide-react";
 import { BRAND, CATEGORY_UI } from "../config/brand";
+import {
+  ENABLED_CATEGORIES,
+  isSingleCategoryMode,
+} from "../config/categories";
 import { fetchBenchmarks } from "../lib/api";
 import type { CategoryMetrics, CategoryType, ModelBenchmark } from "../types/geopulse";
 
@@ -69,6 +73,11 @@ export function BenchmarkModal({
 
   if (!open) return null;
 
+  const categoryList: CategoryType[] =
+    categories.length > 0
+      ? categories.map((c) => c.category)
+      : ENABLED_CATEGORIES;
+  const singleCategoryMode = isSingleCategoryMode(categoryList);
   const activeMetric = categories.find((c) => c.category === selectedCategory);
   const filteredRows = rows.filter((r) => r.category === selectedCategory);
 
@@ -172,24 +181,30 @@ export function BenchmarkModal({
             {showTechnical && (
               <div className="border-t border-slate-200 p-4 space-y-3 dark:border-slate-800">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-900">
-                    {categories.map((cat) => {
-                      const active = cat.category === selectedCategory;
-                      return (
-                        <button
-                          key={cat.category}
-                          onClick={() => onSelectCategory(cat.category)}
-                          className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
-                            active
-                              ? "bg-white text-slate-900 shadow-xs dark:bg-teal-500/20 dark:text-teal-200"
-                              : "text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200"
-                          }`}
-                        >
-                          {CATEGORY_UI[cat.category].label}
-                        </button>
-                      );
-                    })}
-                  </div>
+                  {singleCategoryMode ? (
+                    <span className="inline-flex items-center rounded-lg bg-teal-50 px-2.5 py-1 text-[11px] font-semibold text-teal-800 ring-1 ring-teal-200 dark:bg-teal-500/15 dark:text-teal-200 dark:ring-teal-500/30">
+                      {CATEGORY_UI[categoryList[0] ?? "coffee_shop"].label}
+                    </span>
+                  ) : (
+                    <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-900">
+                      {categories.map((cat) => {
+                        const active = cat.category === selectedCategory;
+                        return (
+                          <button
+                            key={cat.category}
+                            onClick={() => onSelectCategory(cat.category)}
+                            className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
+                              active
+                                ? "bg-white text-slate-900 shadow-xs dark:bg-teal-500/20 dark:text-teal-200"
+                                : "text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200"
+                            }`}
+                          >
+                            {CATEGORY_UI[cat.category].label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
 
                   {activeMetric && (
                     <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">

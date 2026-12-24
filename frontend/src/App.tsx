@@ -9,6 +9,7 @@ import { ProjectsView } from "./components/ProjectsView";
 import { SoloHexMap } from "./components/SoloHexMap";
 import { TopControlBar } from "./components/TopControlBar";
 import { CATEGORY_UI } from "./config/brand";
+import { ENABLED_CATEGORIES } from "./config/categories";
 import {
   fetchBoundary,
   fetchCategories,
@@ -86,7 +87,9 @@ export function App() {
   const [theme, setTheme] = useState<"light" | "dark">(getInitialTheme);
   const [categories, setCategories] = useState<CategoryMetrics[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<CategoryType>(
-    initialRoute.current.category
+    ENABLED_CATEGORIES.includes(initialRoute.current.category)
+      ? initialRoute.current.category
+      : ENABLED_CATEGORIES[0]
   );
   const [riskFilter, setRiskFilter] = useState<RiskFilterType>("all");
   const [cells, setCells] = useState<HexCellSummary[]>([]);
@@ -171,7 +174,11 @@ export function App() {
         window.location.search
       );
       setView(next.view);
-      setSelectedCategory(next.category);
+      setSelectedCategory(
+        ENABLED_CATEGORIES.includes(next.category)
+          ? next.category
+          : ENABLED_CATEGORIES[0]
+      );
       setPendingSelectId(next.h3Id);
       if (!next.h3Id) {
         resetInspectionState();
@@ -183,7 +190,11 @@ export function App() {
 
   useEffect(() => {
     fetchCategories()
-      .then(setCategories)
+      .then((list) =>
+        setCategories(
+          list.filter((item) => ENABLED_CATEGORIES.includes(item.category))
+        )
+      )
       .catch((err) => setErrorMsg(String(err)));
     fetchBoundary()
       .then((res) => setBoundaryGeoJson(res.geojson))
