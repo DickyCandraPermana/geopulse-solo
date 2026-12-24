@@ -33,10 +33,20 @@ _EPHEMERAL_JWT_SECRET: Optional[str] = None
 _EPHEMERAL_WARNING_LOGGED = False
 
 
+def _is_jwt_secret_required() -> bool:
+    env_name = os.getenv("ENV", "").strip().lower()
+    require_flag = os.getenv("REQUIRE_JWT_SECRET", "").strip().lower()
+    return env_name == "production" or require_flag in {"1", "true", "yes"}
+
+
 def get_jwt_secret() -> str:
     """Return configured JWT_SECRET or generate a per-process ephemeral secret for dev/test."""
     global _EPHEMERAL_JWT_SECRET, _EPHEMERAL_WARNING_LOGGED
     env_secret = os.getenv("JWT_SECRET", "").strip()
+    if _is_jwt_secret_required() and len(env_secret) < 32:
+        raise RuntimeError(
+            "JWT_SECRET must be set to at least 32 characters when ENV=production or REQUIRE_JWT_SECRET=true."
+        )
     if env_secret:
         return env_secret
     if _EPHEMERAL_JWT_SECRET is None:
@@ -97,11 +107,13 @@ def create_access_token(user: User) -> str:
 
 def create_refresh_token(user: User) -> str:
     """Create a 14-day JWT refresh token for the HttpOnly cookie session."""
+    token_version = int(user.token_version) if user.token_version is not None else 1
     return _create_jwt(
         {
             "sub": str(user.id),
             "type": "refresh",
             "jti": secrets.token_hex(16),
+            "tv": token_version,
         },
         timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS),
     )

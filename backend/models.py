@@ -50,6 +50,9 @@ class User(Base):
     notification_email_enabled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default=sa.true()
     )
+    token_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default=text("1")
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
 
     magic_link_tokens: Mapped[list["MagicLinkToken"]] = relationship(
