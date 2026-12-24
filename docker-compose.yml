@@ -16,7 +16,11 @@ services:
       retries: 10
 
   geopulse:
-    build: .
+    build:
+      context: .
+      args:
+        VITE_GOOGLE_CLIENT_ID: ${VITE_GOOGLE_CLIENT_ID:-${GOOGLE_CLIENT_ID:-}}
+        VITE_ENABLED_CATEGORIES: ${VITE_ENABLED_CATEGORIES:-coffee_shop}
     container_name: geopulse-solo
     restart: unless-stopped
     depends_on:
@@ -32,6 +36,11 @@ services:
       APP_BASE_URL: ${APP_BASE_URL:-http://localhost:8100}
       RESEND_API_KEY: ${RESEND_API_KEY:-}
       EMAIL_FROM: ${EMAIL_FROM:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_STARTTLS: ${SMTP_STARTTLS:-true}
     volumes:
       - ./data/processed:/app/data/processed
     ports:
@@ -58,7 +67,7 @@ services:
       SMTP_PORT: ${SMTP_PORT:-587}
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
-      SMTP_USE_TLS: ${SMTP_USE_TLS:-true}
+      SMTP_STARTTLS: ${SMTP_STARTTLS:-true}
     volumes:
       - ./data/processed:/app/data/processed
     command: ["python", "pipelines/radar_scheduler.py", "--interval-hours", "24"]
