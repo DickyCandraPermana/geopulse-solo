@@ -6,6 +6,8 @@ RUN pnpm install --frozen-lockfile
 COPY frontend/ ./
 ARG VITE_GOOGLE_CLIENT_ID=""
 ENV VITE_GOOGLE_CLIENT_ID=${VITE_GOOGLE_CLIENT_ID}
+ARG VITE_ENABLED_CATEGORIES="coffee_shop"
+ENV VITE_ENABLED_CATEGORIES=${VITE_ENABLED_CATEGORIES}
 ENV NODE_OPTIONS="--max-old-space-size=1024"
 RUN pnpm run build
 
@@ -20,6 +22,7 @@ RUN pip install --no-cache-dir -r requirements-prod.txt
 COPY alembic.ini ./
 COPY alembic/ ./alembic/
 COPY backend/ ./backend/
+COPY pipelines/ ./pipelines/
 COPY data/processed/geopulse_solo.duckdb ./data/processed/geopulse_solo.duckdb
 COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
 

@@ -156,12 +156,50 @@ class SpatialService:
         self.db_path = db_path
         self._lock = threading.Lock()
         self._con: Optional[duckdb.DuckDBPyConnection] = None
+        self._db_fingerprint: tuple[int, int] | None = None
         self._roads_cache: dict[str, RoadsResponse] = {}
+
+    def _current_db_fingerprint(self) -> tuple[int, int]:
+        st = self.db_path.stat()
+        return (st.st_ino, st.st_mtime_ns)
+
+    def _reload_if_changed_unlocked(self) -> bool:
+        """Reload read-only DuckDB connection if the backing file changed on disk.
+
+        Caller must hold ``self._lock``.
+        """
+        fp = self._current_db_fingerprint()
+        if self._con is None:
+            self._con = duckdb.connect(str(self.db_path), read_only=True)
+            self._db_fingerprint = fp
+            self._roads_cache.clear()
+            return True
+        if fp != self._db_fingerprint:
+            # [INVARIANT] Close old inode handle and invalidate caches before reopening
+            # so atomic os.replace() swaps never serve stale rows or leak descriptors.
+            try:
+                self._con.close()
+            except Exception:
+                pass
+            self._con = None
+            self._db_fingerprint = None
+            self._roads_cache.clear()
+            self._con = duckdb.connect(str(self.db_path), read_only=True)
+            self._db_fingerprint = fp
+            return True
+        return False
+
+    def reload_if_changed(self) -> bool:
+        with self._lock:
+            return self._reload_if_changed_unlocked()
 
     def _cursor(self) -> duckdb.DuckDBPyConnection:
         with self._lock:
             if self._con is None:
                 self._con = duckdb.connect(str(self.db_path), read_only=True)
+                self._db_fingerprint = self._current_db_fingerprint()
+            else:
+                self._reload_if_changed_unlocked()
             return self._con.cursor()
 
     def close(self) -> None:
@@ -169,6 +207,8 @@ class SpatialService:
             if self._con is not None:
                 self._con.close()
                 self._con = None
+            self._db_fingerprint = None
+            self._roads_cache.clear()
 
     def get_categories_metrics(self) -> list[CategoryMetrics]:
         with self._cursor() as cur:

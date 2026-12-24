@@ -23,16 +23,46 @@ services:
       postgres:
         condition: service_healthy
     environment:
+      ENV: ${ENV:-production}
+      AUTO_CREATE_TABLES: ${AUTO_CREATE_TABLES:-false}
       DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://geopulse:geopulse@postgres:5432/geopulse}
       JWT_SECRET: ${JWT_SECRET:-}
-      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       APP_BASE_URL: ${APP_BASE_URL:-http://localhost:8100}
       RESEND_API_KEY: ${RESEND_API_KEY:-}
       EMAIL_FROM: ${EMAIL_FROM:-}
+    volumes:
+      - ./data/processed:/app/data/processed
     ports:
       - "127.0.0.1:8100:8000"
     mem_limit: 512m
+
+  radar-worker:
+    build: .
+    container_name: geopulse-radar-worker
+    profiles: ["worker"]
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      ENV: ${ENV:-production}
+      AUTO_CREATE_TABLES: ${AUTO_CREATE_TABLES:-false}
+      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://geopulse:geopulse@postgres:5432/geopulse}
+      DUCKDB_PATH: ${DUCKDB_PATH:-/app/data/processed/geopulse_solo.duckdb}
+      APP_BASE_URL: ${APP_BASE_URL:-http://localhost:8100}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      EMAIL_FROM: ${EMAIL_FROM:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_USE_TLS: ${SMTP_USE_TLS:-true}
+    volumes:
+      - ./data/processed:/app/data/processed
+    command: ["python", "pipelines/radar_scheduler.py", "--interval-hours", "24"]
+    mem_limit: 256m
 
 volumes:
   postgres_data:
