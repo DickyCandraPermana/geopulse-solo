@@ -806,18 +806,168 @@ def enrich_cells_with_pemkot_surakarta(cells: pd.DataFrame, df_places: pd.DataFr
     return cells
 
 
+def compute_1km_age_catchment(cells: pd.DataFrame) -> pd.DataFrame:
+    """Compute exact 1 km Haversine WorldPop 2025 age-band sums over core cells."""
+    out = cells.copy()
+    for col in ("wp_pop_1km", "wp_youth_15_34_1km", "wp_adult_35_59_1km", "wp_senior_60p_1km"):
+        out[col] = 0.0
+
+    if out.empty:
+        return out
+
+    core_mask = out["is_core"].astype(bool).to_numpy() if "is_core" in out.columns else np.ones(len(out), dtype=bool)
+    ref = out.loc[core_mask]
+    if ref.empty:
+        return out
+
+    ref_lats = ref["lat"].astype(float).to_numpy()
+    ref_lons = ref["lon"].astype(float).to_numpy()
+    ref_pop = pd.to_numeric(ref["wp_pop_2025"], errors="coerce").fillna(0.0).to_numpy(dtype=float)
+    ref_youth = pd.to_numeric(ref["wp_youth_15_34"], errors="coerce").fillna(0.0).to_numpy(dtype=float)
+    ref_adult = pd.to_numeric(ref["wp_adult_35_59"], errors="coerce").fillna(0.0).to_numpy(dtype=float)
+    ref_senior = pd.to_numeric(ref["wp_senior_60p"], errors="coerce").fillna(0.0).to_numpy(dtype=float)
+
+    lats = out["lat"].astype(float).to_numpy()
+    lons = out["lon"].astype(float).to_numpy()
+    n = len(out)
+    pop_1km = np.zeros(n, dtype=float)
+    youth_1km = np.zeros(n, dtype=float)
+    adult_1km = np.zeros(n, dtype=float)
+    senior_1km = np.zeros(n, dtype=float)
+
+    for i in range(n):
+        lat_i, lon_i = lats[i], lons[i]
+        p_sum = y_sum = a_sum = s_sum = 0.0
+        for j in range(len(ref_lats)):
+            if _haversine_m(lat_i, lon_i, ref_lats[j], ref_lons[j]) <= 1000.0:
+                p_sum += ref_pop[j]
+                y_sum += ref_youth[j]
+                a_sum += ref_adult[j]
+                s_sum += ref_senior[j]
+        pop_1km[i] = round(p_sum, 2)
+        youth_1km[i] = round(y_sum, 2)
+        adult_1km[i] = round(a_sum, 2)
+        senior_1km[i] = round(s_sum, 2)
+
+    out["wp_pop_1km"] = pop_1km
+    out["wp_youth_15_34_1km"] = youth_1km
+    out["wp_adult_35_59_1km"] = adult_1km
+    out["wp_senior_60p_1km"] = senior_1km
+    return out
+
+
+def enrich_duckdb_demographics_1km(db_path: Path, wp_path: Path) -> dict[str, float | int]:
+    """Idempotently add and populate WorldPop 2025 adult/senior & 1 km catchment columns in h3_cells.
+
+    Leaves snapshots, cell_snapshots, poi_snapshots, cell_forecasts, cell_predictions,
+    model_benchmarks, and poi_entities completely untouched.
+    """
+    if not wp_path.exists():
+        raise FileNotFoundError(f"WorldPop parquet not found: {wp_path}")
+
+    new_cols = (
+        "wp_adult_35_59",
+        "wp_senior_60p",
+        "wp_pop_1km",
+        "wp_youth_15_34_1km",
+        "wp_adult_35_59_1km",
+        "wp_senior_60p_1km",
+    )
+    con = duckdb.connect(str(db_path))
+    try:
+        for col in new_cols:
+            con.execute(f"ALTER TABLE h3_cells ADD COLUMN IF NOT EXISTS {col} DOUBLE DEFAULT 0.0")
+
+        cells_df = con.execute(
+            "SELECT h3_id, lat, lon, wp_pop_2025, wp_youth_15_34 FROM h3_cells"
+        ).df()
+        wp_raw = pd.read_parquet(wp_path)
+        wp_cols = [c for c in ("h3_id", "wp_pop_2025", "wp_youth_15_34", "wp_adult_35_59", "wp_senior_60p") if c in wp_raw.columns]
+        merged = cells_df.merge(
+            wp_raw[wp_cols].rename(
+                columns={"wp_pop_2025": "_wp_pop", "wp_youth_15_34": "_wp_youth"}
+            ),
+            on="h3_id",
+            how="left",
+        )
+        if "_wp_pop" in merged.columns:
+            merged["wp_pop_2025"] = pd.to_numeric(merged["_wp_pop"], errors="coerce").fillna(merged["wp_pop_2025"])
+        if "_wp_youth" in merged.columns:
+            merged["wp_youth_15_34"] = pd.to_numeric(merged["_wp_youth"], errors="coerce").fillna(merged["wp_youth_15_34"])
+        for col in ("wp_adult_35_59", "wp_senior_60p"):
+            if col not in merged.columns:
+                merged[col] = 0.0
+            merged[col] = pd.to_numeric(merged[col], errors="coerce").fillna(0.0).astype(float)
+
+        enriched = compute_1km_age_catchment(merged)
+        updates = enriched[["h3_id", *new_cols]].copy()
+        con.register("_wp_demo_updates", updates)
+        con.execute(
+            """
+            UPDATE h3_cells
+            SET wp_adult_35_59 = u.wp_adult_35_59,
+                wp_senior_60p = u.wp_senior_60p,
+                wp_pop_1km = u.wp_pop_1km,
+                wp_youth_15_34_1km = u.wp_youth_15_34_1km,
+                wp_adult_35_59_1km = u.wp_adult_35_59_1km,
+                wp_senior_60p_1km = u.wp_senior_60p_1km
+            FROM _wp_demo_updates u
+            WHERE h3_cells.h3_id = u.h3_id
+            """
+        )
+        con.unregister("_wp_demo_updates")
+
+        row = con.execute(
+            """
+            SELECT COUNT(*),
+                   SUM(CASE WHEN wp_pop_1km IS NULL OR wp_pop_1km <= 0 THEN 1 ELSE 0 END),
+                   SUM(CASE WHEN wp_youth_15_34_1km IS NULL OR wp_youth_15_34_1km <= 0 THEN 1 ELSE 0 END),
+                   ROUND(AVG(wp_pop_1km), 1),
+                   ROUND(AVG(wp_youth_15_34_1km), 1)
+            FROM h3_cells
+            """
+        ).fetchone()
+        return {
+            "cells": int(row[0]),
+            "zero_pop_1km": int(row[1]),
+            "zero_youth_1km": int(row[2]),
+            "avg_pop_1km": float(row[3]),
+            "avg_youth_1km": float(row[4]),
+        }
+    finally:
+        con.close()
+
+
 def enrich_cells_with_carto_do(cells: pd.DataFrame) -> pd.DataFrame:
     """Merge CARTO Data Observatory public context (WorldPop 2025 Age/Sex & VIIRS NTL 2025) into cells."""
     wp_path = RAW_DIR / "carto_do_worldpop_2025_h9.parquet"
     ntl_path = RAW_DIR / "carto_do_viirs_ntl_2025_h8.parquet"
 
     if wp_path.exists():
-        df_wp = pd.read_parquet(wp_path)[["h3_id", "wp_pop_2025", "wp_youth_15_34", "wp_youth_share"]]
-        cells = cells.merge(df_wp, on="h3_id", how="left")
+        wp_raw = pd.read_parquet(wp_path)
+        wanted = [
+            col
+            for col in (
+                "h3_id",
+                "wp_pop_2025",
+                "wp_youth_15_34",
+                "wp_adult_35_59",
+                "wp_senior_60p",
+                "wp_youth_share",
+            )
+            if col in wp_raw.columns
+        ]
+        cells = cells.merge(wp_raw[wanted], on="h3_id", how="left")
     else:
         cells["wp_pop_2025"] = 0.0
         cells["wp_youth_15_34"] = 0.0
+        cells["wp_adult_35_59"] = 0.0
+        cells["wp_senior_60p"] = 0.0
         cells["wp_youth_share"] = 0.0
+
+    for col in ("wp_adult_35_59", "wp_senior_60p"):
+        if col not in cells.columns:
+            cells[col] = 0.0
 
     if ntl_path.exists():
         df_ntl = pd.read_parquet(ntl_path)[["h3_8", "viirs_ntl_avg"]].rename(
@@ -827,8 +977,17 @@ def enrich_cells_with_carto_do(cells: pd.DataFrame) -> pd.DataFrame:
     else:
         cells["viirs_ntl_2025"] = 0.0
 
-    for col in ("wp_pop_2025", "wp_youth_15_34", "wp_youth_share", "viirs_ntl_2025"):
+    for col in (
+        "wp_pop_2025",
+        "wp_youth_15_34",
+        "wp_adult_35_59",
+        "wp_senior_60p",
+        "wp_youth_share",
+        "viirs_ntl_2025",
+    ):
         cells[col] = pd.to_numeric(cells[col], errors="coerce").fillna(0.0).astype(float)
+
+    cells = compute_1km_age_catchment(cells)
 
     core_wp = int(cells.loc[cells["is_core"], "wp_pop_2025"].sum())
     core_youth = int(cells.loc[cells["is_core"], "wp_youth_15_34"].sum())
@@ -2464,6 +2623,17 @@ def main(argv: list[str] | None = None) -> None:
     df_metrics = pd.DataFrame(metric_rows)
     df_benchmarks = pd.DataFrame(benchmark_rows)
 
+    for _demo_col in (
+        "wp_adult_35_59",
+        "wp_senior_60p",
+        "wp_pop_1km",
+        "wp_youth_15_34_1km",
+        "wp_adult_35_59_1km",
+        "wp_senior_60p_1km",
+    ):
+        if _demo_col not in core_cells.columns:
+            core_cells = core_cells.copy()
+            core_cells[_demo_col] = 0.0
     h3_cells_tbl = core_cells[
         [
             "h3_id",
@@ -2482,7 +2652,13 @@ def main(argv: list[str] | None = None) -> None:
             "est_population",
             "wp_pop_2025",
             "wp_youth_15_34",
+            "wp_adult_35_59",
+            "wp_senior_60p",
             "wp_youth_share",
+            "wp_pop_1km",
+            "wp_youth_15_34_1km",
+            "wp_adult_35_59_1km",
+            "wp_senior_60p_1km",
             "viirs_ntl_2025",
             "kos_dorm_count",
             "dist_campus_km",

@@ -25,6 +25,7 @@ from backend.schemas import (
     ProjectUpdate,
 )
 from backend.services.spatial import SpatialService
+from backend.services.unit_economics import compute_unit_economics
 
 MAX_PROJECT_LOCATIONS = 20
 
@@ -75,26 +76,41 @@ def _serialize_location(
     category: Optional[CategoryType] = None,
     spatial_service: Optional[SpatialService] = None,
     inspected_cell: Optional[InspectResponse] = None,
-    nsr_cache: Optional[dict[tuple[str, str], Optional[float]]] = None,
+    cell_cache: Optional[dict[tuple[str, str], Optional[InspectResponse]]] = None,
 ) -> ProjectLocationResponse:
     monitored = location.monitored_location
     resolved_category = category or (
         location.project.category if location.project is not None else None
     )
 
-    perwali_nsr_jt: Optional[float] = None
-    if inspected_cell is not None:
-        perwali_nsr_jt = inspected_cell.perwali_nsr_jt
-    elif resolved_category is not None:
+    cell = inspected_cell
+    if cell is None and resolved_category is not None:
         cache_key = (location.h3_id, resolved_category)
-        if nsr_cache is not None and cache_key in nsr_cache:
-            perwali_nsr_jt = nsr_cache[cache_key]
+        if cell_cache is not None and cache_key in cell_cache:
+            cell = cell_cache[cache_key]
         else:
             svc = spatial_service or _get_spatial_service()
             cell = svc.inspect_cell(location.h3_id, resolved_category)
-            perwali_nsr_jt = cell.perwali_nsr_jt if cell is not None else None
-            if nsr_cache is not None:
-                nsr_cache[cache_key] = perwali_nsr_jt
+            if cell_cache is not None:
+                cell_cache[cache_key] = cell
+
+    perwali_nsr_jt = cell.perwali_nsr_jt if cell is not None else None
+    demographic_profile = cell.demographic_profile if cell is not None else None
+    unit_economics = (
+        compute_unit_economics(
+            category=resolved_category,
+            demographic_profile=demographic_profile,
+            suitability_score=cell.suitability_score,
+            asking_rent_idr_year=location.asking_rent_idr_year,
+            area_sqm=location.area_sqm,
+            initial_capex_idr=location.initial_capex_idr,
+            monthly_opex_idr=location.monthly_opex_idr,
+            avg_ticket_idr=location.avg_ticket_idr,
+            cogs_pct=location.cogs_pct,
+        )
+        if (cell is not None and demographic_profile is not None and resolved_category is not None)
+        else None
+    )
 
     benchmark = compute_rent_benchmark(
         location.asking_rent_idr_year,
@@ -111,6 +127,10 @@ def _serialize_location(
         status=location.status,
         asking_rent_idr_year=location.asking_rent_idr_year,
         area_sqm=location.area_sqm,
+        initial_capex_idr=location.initial_capex_idr,
+        monthly_opex_idr=location.monthly_opex_idr,
+        avg_ticket_idr=location.avg_ticket_idr,
+        cogs_pct=location.cogs_pct,
         field_notes=location.field_notes,
         baseline_snapshot_id=location.baseline_snapshot_id,
         opened_at=location.opened_at,
@@ -120,6 +140,8 @@ def _serialize_location(
         monthly_rent_idr=benchmark["monthly_rent_idr"],
         rent_per_sqm_year=benchmark["rent_per_sqm_year"],
         rent_vs_nsr_ratio=benchmark["rent_vs_nsr_ratio"],
+        unit_economics=unit_economics,
+        demographic_profile=demographic_profile,
         created_at=location.created_at,
         updated_at=location.updated_at,
     )
@@ -133,14 +155,14 @@ def _serialize_project(
 ) -> ProjectResponse:
     if include_locations:
         ordered_locations = sorted(project.locations, key=lambda loc: loc.created_at)
-        nsr_cache: dict[tuple[str, str], Optional[float]] = {}
+        cell_cache: dict[tuple[str, str], Optional[InspectResponse]] = {}
         svc = spatial_service or _get_spatial_service()
         serialized_locations = [
             _serialize_location(
                 loc,
                 category=project.category,
                 spatial_service=svc,
-                nsr_cache=nsr_cache,
+                cell_cache=cell_cache,
             )
             for loc in ordered_locations
         ]
@@ -449,6 +471,10 @@ def add_project_location(
         status=payload.status,
         asking_rent_idr_year=payload.asking_rent_idr_year,
         area_sqm=payload.area_sqm,
+        initial_capex_idr=payload.initial_capex_idr,
+        monthly_opex_idr=payload.monthly_opex_idr,
+        avg_ticket_idr=payload.avg_ticket_idr,
+        cogs_pct=payload.cogs_pct,
         field_notes=payload.field_notes,
     )
     db.add(location)

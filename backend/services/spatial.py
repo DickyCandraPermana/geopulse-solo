@@ -30,6 +30,7 @@ from backend.schemas import (
     ShapContribution,
     ShapDeltaItem,
 )
+from backend.services.unit_economics import build_demographic_profile
 
 CATEGORY_LABELS: dict[str, str] = {
     "coffee_shop": "Coffee Shop / Cafe",
@@ -465,6 +466,27 @@ class SpatialService:
             return None
         feat_sql = ", ".join(f"p.{col}" for col in SUITABILITY_FEATURES)
         with self._cursor() as cur:
+            cell_cols = {
+                str(r[0])
+                for r in cur.execute("DESCRIBE h3_cells").fetchall()
+            }
+            optional_demo_cols = [
+                col
+                for col in (
+                    "wp_adult_35_59",
+                    "wp_senior_60p",
+                    "wp_pop_1km",
+                    "wp_youth_15_34_1km",
+                    "wp_adult_35_59_1km",
+                    "wp_senior_60p_1km",
+                )
+                if col in cell_cols
+            ]
+            demo_sql = (
+                ", " + ", ".join(f"c.{col}" for col in optional_demo_cols)
+                if optional_demo_cols
+                else ""
+            )
             rel = cur.execute(
                 f"""
                 SELECT c.h3_id, p.category, c.zone_name,
@@ -472,7 +494,7 @@ class SpatialService:
                        c.commercial_zone_tier, c.commercial_zone_source,
                        c.rdtr_res_share, c.dist_ppk_km,
                        c.lat, c.lon,
-                       c.wp_pop_2025, c.wp_youth_15_34, c.wp_youth_share, c.viirs_ntl_2025,
+                       c.wp_pop_2025, c.wp_youth_15_34, c.wp_youth_share, c.viirs_ntl_2025{demo_sql},
                        c.building_count, c.comm_buildings,
                        p.suitability_score, p.cannibalization_risk, p.post_entry_market_share,
                        p.captured_demand_post_entry, p.net_feasibility,
@@ -556,6 +578,33 @@ class SpatialService:
 
         suit = float(row["suitability_score"])
         risk = float(row["cannibalization_risk"])
+        wp_pop_2025 = _finite_float(row.get("wp_pop_2025"))
+        wp_youth_15_34 = _finite_float(row.get("wp_youth_15_34"))
+        wp_adult_35_59 = _finite_float(row.get("wp_adult_35_59"))
+        wp_senior_60p = _finite_float(row.get("wp_senior_60p"))
+        wp_pop_1km = _finite_float(row.get("wp_pop_1km")) or wp_pop_2025
+        wp_youth_15_34_1km = _finite_float(row.get("wp_youth_15_34_1km")) or wp_youth_15_34
+        wp_adult_35_59_1km = _finite_float(row.get("wp_adult_35_59_1km")) or wp_adult_35_59
+        wp_senior_60p_1km = _finite_float(row.get("wp_senior_60p_1km")) or wp_senior_60p
+        viirs_ntl_2025 = _finite_float(row.get("viirs_ntl_2025"))
+        demo_profile = build_demographic_profile(
+            wp_pop_1km=wp_pop_1km,
+            wp_youth_15_34_1km=wp_youth_15_34_1km,
+            wp_adult_35_59_1km=wp_adult_35_59_1km,
+            wp_senior_60p_1km=wp_senior_60p_1km,
+            post_entry_market_share=float(row["post_entry_market_share"]),
+            dist_campus_km=float(row["dist_campus_km"]),
+            edu_count=int(row["edu"]),
+            kos_dorm_count=int(row["kos_dorm_count"]),
+            office_health_count=int(row["office_health"]),
+            bst_stops_500m=int(row.get("bst_stops_500m") or 0),
+            rdtr_comm_share=float(row.get("rdtr_comm_share") or 0.0),
+            viirs_ntl_2025=viirs_ntl_2025,
+            food_non_target=int(row["food_non_target"]),
+            retail_count=int(row["retail"]),
+            res_buildings=int(row["res_buildings"]),
+            rdtr_res_share=float(row.get("rdtr_res_share") or 0.0),
+        )
         return InspectResponse(
             h3_id=str(row["h3_id"]),
             category=row["category"],
@@ -585,10 +634,17 @@ class SpatialService:
             retail_count=int(row["retail"]),
             office_health_count=int(row["office_health"]),
             est_population=int(row["est_population"]),
-            wp_pop_2025=round(float(row.get("wp_pop_2025") or 0.0), 1),
-            wp_youth_15_34=round(float(row.get("wp_youth_15_34") or 0.0), 1),
+            wp_pop_2025=round(wp_pop_2025, 1),
+            wp_youth_15_34=round(wp_youth_15_34, 1),
+            wp_adult_35_59=round(wp_adult_35_59, 1),
+            wp_senior_60p=round(wp_senior_60p, 1),
             wp_youth_share=round(float(row.get("wp_youth_share") or 0.0), 4),
-            viirs_ntl_2025=round(float(row.get("viirs_ntl_2025") or 0.0), 2),
+            wp_pop_1km=round(wp_pop_1km, 1),
+            wp_youth_15_34_1km=round(wp_youth_15_34_1km, 1),
+            wp_adult_35_59_1km=round(wp_adult_35_59_1km, 1),
+            wp_senior_60p_1km=round(wp_senior_60p_1km, 1),
+            demographic_profile=demo_profile,
+            viirs_ntl_2025=round(viirs_ntl_2025, 2),
             kos_dorm_count=int(row["kos_dorm_count"]),
             dist_campus_km=round(float(row["dist_campus_km"]), 2),
             building_count=int(row["building_count"]),

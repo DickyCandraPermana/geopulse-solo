@@ -104,6 +104,63 @@ class NearbyPoi(BaseModel):
     updated_at: str = ""
 
 
+class PersonaScoreItem(BaseModel):
+    key: Literal["mahasiswa_gen_z", "pekerja_komuter", "nongkrong_malam", "warga_permukiman"]
+    label: str
+    age_band: str
+    score: float
+    reason: str
+
+
+class DemographicProfile(BaseModel):
+    radius_m: int = 1000
+    total_pop_1km: int
+    youth_15_34_1km: int
+    adult_35_59_1km: int
+    senior_60p_1km: int
+    children_0_14_1km: int
+    effective_market_share_pct: float
+    effective_youth_15_34: int
+    effective_adult_35_59: int
+    effective_senior_60p: int
+    primary_persona_key: Literal["mahasiswa_gen_z", "pekerja_komuter", "nongkrong_malam", "warga_permukiman"]
+    primary_persona_label: str
+    primary_persona_age_band: str
+    primary_persona_reason: str
+    persona_breakdown: list[PersonaScoreItem]
+
+
+class EconomicsScenarioResult(BaseModel):
+    scenario: Literal["konservatif", "moderat", "optimis"]
+    label: str
+    multiplier: float
+    daily_units: float
+    monthly_revenue_idr: int
+    monthly_gross_profit_idr: int
+    monthly_net_profit_idr: int
+    payback_months: Optional[float] = None
+    space_capacity_warning: bool = False
+
+
+class UnitEconomicsSummary(BaseModel):
+    unit_label: str
+    uses_default_assumptions: bool
+    initial_capex_idr: int
+    monthly_opex_idr: int
+    avg_ticket_idr: int
+    cogs_pct: float
+    demand_multiplier: float = 1.0
+    gross_margin_per_unit_idr: int
+    monthly_rent_idr: int
+    monthly_fixed_cost_idr: int
+    total_initial_investment_idr: int
+    bep_units_per_day: float
+    bep_monthly_revenue_idr: int
+    max_healthy_rent_idr_year: int
+    feasibility_status: Literal["perlu_input_sewa", "longgar", "ketat", "berat"]
+    scenarios: list[EconomicsScenarioResult]
+
+
 class InspectResponse(BaseModel):
     h3_id: str
     category: CategoryType
@@ -135,7 +192,14 @@ class InspectResponse(BaseModel):
     est_population: int
     wp_pop_2025: float = 0.0
     wp_youth_15_34: float = 0.0
+    wp_adult_35_59: float = 0.0
+    wp_senior_60p: float = 0.0
     wp_youth_share: float = 0.0
+    wp_pop_1km: float = 0.0
+    wp_youth_15_34_1km: float = 0.0
+    wp_adult_35_59_1km: float = 0.0
+    wp_senior_60p_1km: float = 0.0
+    demographic_profile: Optional[DemographicProfile] = None
     viirs_ntl_2025: float = 0.0
     kos_dorm_count: int
     dist_campus_km: float
@@ -332,6 +396,10 @@ class ProjectLocationCreate(BaseModel):
     status: LocationStatus = "incaran"
     asking_rent_idr_year: Optional[int] = Field(default=None, ge=0)
     area_sqm: Optional[float] = Field(default=None, gt=0.0)
+    initial_capex_idr: Optional[int] = Field(default=None, ge=0)
+    monthly_opex_idr: Optional[int] = Field(default=None, ge=0)
+    avg_ticket_idr: Optional[int] = Field(default=None, ge=1000)
+    cogs_pct: Optional[float] = Field(default=None, ge=5.0, le=85.0)
     field_notes: str = Field(default="", max_length=5000)
 
     _clean_h3_id = field_validator("h3_id", mode="before")(_normalize_h3_id)
@@ -353,6 +421,10 @@ class ProjectLocationUpdate(BaseModel):
     status: Optional[LocationStatus] = None
     asking_rent_idr_year: Optional[int] = Field(default=None, ge=0)
     area_sqm: Optional[float] = Field(default=None, gt=0.0)
+    initial_capex_idr: Optional[int] = Field(default=None, ge=0)
+    monthly_opex_idr: Optional[int] = Field(default=None, ge=0)
+    avg_ticket_idr: Optional[int] = Field(default=None, ge=1000)
+    cogs_pct: Optional[float] = Field(default=None, ge=5.0, le=85.0)
     field_notes: Optional[str] = Field(default=None, max_length=5000)
 
     _strip_label = field_validator("label", mode="before")(_normalize_location_label)
@@ -405,6 +477,10 @@ class ProjectLocationResponse(BaseModel):
     status: LocationStatus
     asking_rent_idr_year: Optional[int] = None
     area_sqm: Optional[float] = None
+    initial_capex_idr: Optional[int] = None
+    monthly_opex_idr: Optional[int] = None
+    avg_ticket_idr: Optional[int] = None
+    cogs_pct: Optional[float] = None
     field_notes: str = ""
     baseline_snapshot_id: Optional[str] = None
     opened_at: Optional[datetime] = None
@@ -414,6 +490,8 @@ class ProjectLocationResponse(BaseModel):
     monthly_rent_idr: Optional[int] = None
     rent_per_sqm_year: Optional[float] = None
     rent_vs_nsr_ratio: Optional[float] = None
+    unit_economics: Optional[UnitEconomicsSummary] = None
+    demographic_profile: Optional[DemographicProfile] = None
     created_at: datetime
     updated_at: datetime
 
