@@ -33,32 +33,28 @@ export function CounterfactualCard({
 
   if (is_already_optimal) {
     return (
-      <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5 space-y-2.5 dark:border-emerald-500/30 dark:bg-emerald-950/30">
+      <div className="rounded-[12px] bg-status-safe-soft p-3.5 space-y-2.5">
         <div className="flex items-start gap-2.5">
-          <CheckCircle2
-            className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400"
-            aria-hidden="true"
-          />
+          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-status-safe" aria-hidden="true" />
           <div>
-            <h4 className="text-xs font-bold text-emerald-900 dark:text-emerald-200">
-              Titik Ini Sudah Paling Optimal (&lt; 1 km)
-            </h4>
-            <p className="mt-0.5 text-[11px] leading-relaxed text-emerald-800/90 dark:text-emerald-300/90">
-              Di radius 1 km sekitar sini, titik ini sudah punya keseimbangan terbaik antara
-              keramaian dan kelonggaran saingan.
+            <h3 className="text-[13px] font-bold text-fg">
+              Titik ini sudah paling optimal (&lt; 1 km)
+            </h3>
+            <p className="mt-0.5 text-xs leading-relaxed text-fg-secondary">
+              Di radius 1 km sekitar sini, area ini sudah punya keseimbangan terbaik antara keramaian dan tingkat saingan.
             </p>
           </div>
         </div>
         {(onSaveCurrent || onOpenCompare) && (
-          <div className="no-print flex items-center gap-2 pt-0.5">
+          <div className="no-print">
             {isSaved && onOpenCompare ? (
               <button
                 type="button"
                 onClick={onOpenCompare}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-teal-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-teal-500 transition"
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-[10px] bg-brand px-3 text-xs font-semibold text-brand-fg hover:bg-brand-hover"
               >
                 <Scale className="h-3.5 w-3.5" aria-hidden="true" />
-                Buka Perbandingan ({savedCount}/3)
+                <span className="tabular-nums">Buka Perbandingan ({savedCount}/3)</span>
               </button>
             ) : (
               onSaveCurrent && (
@@ -66,10 +62,10 @@ export function CounterfactualCard({
                   type="button"
                   onClick={onSaveCurrent}
                   disabled={savedCount >= 3}
-                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-teal-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-teal-500 disabled:opacity-50 transition"
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-[10px] bg-brand px-3 text-xs font-semibold text-brand-fg hover:bg-brand-hover disabled:opacity-50"
                 >
                   <Bookmark className="h-3.5 w-3.5" aria-hidden="true" />
-                  Simpan ke Bandingkan
+                  <span>Simpan Bandingkan</span>
                 </button>
               )
             )}
@@ -89,122 +85,96 @@ export function CounterfactualCard({
   };
 
   return (
-    <div className="rounded-xl border border-teal-200 bg-teal-50/70 p-3.5 space-y-3 dark:border-teal-500/30 dark:bg-teal-950/30">
-      <div className="flex items-start justify-between gap-2">
-        <div>
-          <div className="flex items-center gap-1.5 text-xs font-bold text-teal-800 dark:text-teal-300">
-            <Compass className="h-3.5 w-3.5" aria-hidden="true" />
-            Rekomendasi Geser Lokasi (&lt; 1 km)
-          </div>
-          <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300">
-            Geser{" "}
-            <span className="font-bold text-teal-700 dark:text-teal-300">
-              {shift_distance_m.toFixed(0)} m
-            </span>{" "}
-            (~{est_travel_min.toFixed(1)} menit) ke area{" "}
-            <span className="font-semibold text-slate-900 dark:text-white">
-              {recommended_shift.zone_name}
-            </span>
-          </p>
+    <section
+      aria-labelledby="counterfactual-heading"
+      className="space-y-3 rounded-[12px] border border-brand/35 bg-brand-soft/60 p-3.5"
+    >
+      <div className="space-y-2">
+        <div className="flex items-center gap-1.5 text-[13px] font-bold text-brand">
+          <Compass className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <h3 id="counterfactual-heading">Saran Geser Lokasi (&lt; 1 km)</h3>
         </div>
+        <p className="text-[13px] leading-snug text-fg">
+          Geser{" "}
+          <strong className="tabular-nums">{shift_distance_m.toFixed(0)} m</strong>{" "}
+          (~{est_travel_min.toFixed(1).replace(".", ",")} menit) ke{" "}
+          <strong>{recommended_shift.zone_name}</strong>.
+        </p>
         <button
           type="button"
           onClick={() => onJumpToRecommended(recommended_shift.h3_id, shiftMeta)}
-          className="inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-lg bg-teal-600 px-2.5 py-1.5 text-[11px] font-semibold text-white shadow-xs hover:bg-teal-500 dark:bg-teal-600 dark:hover:bg-teal-500 transition"
+          className="no-print inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-[10px] bg-brand px-3 text-xs font-semibold text-brand-fg transition hover:bg-brand-hover active:scale-[0.98]"
         >
-          <Navigation className="h-3 w-3" aria-hidden="true" />
-          Pindah ke Titik Ini
+          <Navigation className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>Pindah ke Titik Ini</span>
         </button>
       </div>
 
-      <div className="grid grid-cols-3 gap-2 rounded-lg border border-slate-200/80 bg-white p-2.5 text-center shadow-2xs dark:border-slate-800/80 dark:bg-slate-950/70">
-        <div>
-          <div className="text-[10px] font-medium text-slate-500 dark:text-slate-400">
-            Tingkat Saingan
-          </div>
-          <div className="mt-0.5 flex items-center justify-center gap-1 text-xs tabular-nums">
-            <span className="text-rose-600 dark:text-rose-400">
-              {origin.cannibalization_risk.toFixed(0)}%
-            </span>
-            <ArrowRight className="h-3 w-3 text-slate-400" />
-            <span className="font-bold text-emerald-600 dark:text-emerald-400">
+      {/* Flat hairline 3-metric delta strip */}
+      <div className="grid grid-cols-3 divide-x divide-line border-y border-line py-2.5 text-center tabular-nums">
+        <div className="px-1">
+          <div className="text-xs text-fg-muted">Tingkat Saingan</div>
+          <div className="mt-0.5 flex items-center justify-center gap-1 text-xs font-semibold">
+            <span className="text-status-danger">{origin.cannibalization_risk.toFixed(0)}%</span>
+            <ArrowRight className="h-3 w-3 text-fg-muted" aria-hidden="true" />
+            <span className="text-status-safe">
               {recommended_shift.cannibalization_risk.toFixed(0)}%
             </span>
           </div>
-          <div className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
+          <div className="text-xs font-semibold text-status-safe">
             {risk_reduction >= 0
               ? `Turun ${risk_reduction.toFixed(0)}%`
               : `Naik ${Math.abs(risk_reduction).toFixed(0)}%`}
           </div>
         </div>
 
-        <div>
-          <div className="text-[10px] font-medium text-slate-500 dark:text-slate-400">
-            Porsi Pasar (+1)
+        <div className="px-1">
+          <div className="text-xs text-fg-muted">Porsi +1</div>
+          <div className="mt-0.5 flex items-center justify-center gap-1 text-xs font-semibold">
+            <span className="text-fg-secondary">{origin.post_entry_market_share.toFixed(0)}%</span>
+            <ArrowRight className="h-3 w-3 text-fg-muted" aria-hidden="true" />
+            <span className="text-brand">{recommended_shift.post_entry_market_share.toFixed(0)}%</span>
           </div>
-          <div className="mt-0.5 flex items-center justify-center gap-1 text-xs tabular-nums">
-            <span className="text-slate-500 dark:text-slate-400">
-              {origin.post_entry_market_share.toFixed(0)}%
-            </span>
-            <ArrowRight className="h-3 w-3 text-slate-400" />
-            <span className="font-bold text-teal-700 dark:text-teal-300">
-              {recommended_shift.post_entry_market_share.toFixed(0)}%
-            </span>
-          </div>
-          <div className="text-[10px] font-semibold text-teal-700 dark:text-teal-300">
+          <div className="text-xs font-semibold text-brand">
             {market_share_gain >= 0
               ? `+${market_share_gain.toFixed(0)}%`
-              : `${market_share_gain.toFixed(0)}%`}{" "}
-            porsi
+              : `${market_share_gain.toFixed(0)}%`}
           </div>
         </div>
 
-        <div>
-          <div className="text-[10px] font-medium text-slate-500 dark:text-slate-400">
-            Skor Lokasi
+        <div className="px-1">
+          <div className="text-xs text-fg-muted">Skor Lokasi</div>
+          <div className="mt-0.5 flex items-center justify-center gap-1 text-xs font-semibold">
+            <span className="text-fg-secondary">{origin.net_feasibility.toFixed(0)}</span>
+            <ArrowRight className="h-3 w-3 text-fg-muted" aria-hidden="true" />
+            <span className="text-status-safe">{recommended_shift.net_feasibility.toFixed(0)}</span>
           </div>
-          <div className="mt-0.5 flex items-center justify-center gap-1 text-xs tabular-nums">
-            <span className="text-slate-500 dark:text-slate-400">
-              {origin.net_feasibility.toFixed(0)}
-            </span>
-            <ArrowRight className="h-3 w-3 text-slate-400" />
-            <span className="font-bold text-emerald-700 dark:text-emerald-300">
-              {recommended_shift.net_feasibility.toFixed(0)}
-            </span>
-          </div>
-          <div className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
+          <div className="text-xs font-semibold text-status-safe">
             {net_gain >= 0 ? `+${net_gain.toFixed(0)}` : net_gain.toFixed(0)} poin
           </div>
         </div>
       </div>
 
-      <div className="space-y-1.5">
-        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-          Apa yang Berubah di Lokasi Baru?
-        </div>
-        {top_shap_deltas.map((d) => (
-          <div
-            key={d.feature}
-            className="rounded-lg border border-slate-200/80 bg-white px-2.5 py-2 text-[11px] dark:border-slate-800/80 dark:bg-slate-900/80"
-          >
-            <div className="flex items-center justify-between gap-2 font-semibold text-slate-800 dark:text-slate-100">
-              <span>{HUMAN_FEATURE_LABELS[d.feature] ?? d.label}</span>
-              <span
-                className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
-                  d.delta_shap >= 0
-                    ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300"
-                    : "bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300"
-                }`}
-              >
-                {d.delta_shap >= 0 ? "Lebih baik" : "Lebih rendah"}
-              </span>
-            </div>
-            <p className="mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
-              {formatHumanDelta(d)}
-            </p>
-          </div>
-        ))}
-      </div>
-    </div>
+      {/* Polarity-aware reasons */}
+      {top_shap_deltas.length > 0 && (
+        <ul className="divide-y divide-line">
+          {top_shap_deltas.map((d) => (
+            <li key={d.feature} className="py-2 first:pt-0 last:pb-0">
+              <div className="flex items-center justify-between gap-2 text-xs font-semibold text-fg">
+                <span className="truncate">{HUMAN_FEATURE_LABELS[d.feature] ?? d.label}</span>
+                <span
+                  className={`shrink-0 ${
+                    d.delta_shap >= 0 ? "text-status-safe" : "text-status-warn"
+                  }`}
+                >
+                  {d.delta_shap >= 0 ? "Membaik" : "Berubah"}
+                </span>
+              </div>
+              <p className="mt-0.5 text-xs text-fg-secondary">{formatHumanDelta(d)}</p>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }
