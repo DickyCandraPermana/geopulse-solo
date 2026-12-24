@@ -62,6 +62,67 @@ export function InspectorSummaryTab({
         </div>
       </dl>
 
+      {/* Compact 1 km age catchment & visitor persona profile */}
+      {inspection.demographic_profile && (
+        <section
+          aria-label="Profil segmen usia 1 kilometer"
+          className="space-y-2 border-b border-line pb-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-fg-secondary">
+              Profil Segmen Usia (1 km)
+            </h3>
+            <span className="rounded-full bg-brand-soft px-2.5 py-0.5 text-xs font-semibold text-brand">
+              {inspection.demographic_profile.primary_persona_label} (
+              {inspection.demographic_profile.primary_persona_age_band})
+            </span>
+          </div>
+          <div className="grid grid-cols-2 gap-3 text-[13px] tabular-nums">
+            <div>
+              <div className="text-xs text-fg-muted">
+                Usia 15-34 thn (Inti Kopi)
+              </div>
+              <div className="font-bold text-fg">
+                {inspection.demographic_profile.effective_youth_15_34.toLocaleString(
+                  "id-ID"
+                )}{" "}
+                <span className="text-xs font-normal text-fg-muted">
+                  efektif
+                </span>
+              </div>
+              <div className="text-xs text-fg-muted">
+                dari{" "}
+                {inspection.demographic_profile.youth_15_34_1km.toLocaleString(
+                  "id-ID"
+                )}{" "}
+                jiwa / 1 km
+              </div>
+            </div>
+            <div>
+              <div className="text-xs text-fg-muted">Usia 35-59 thn (Pekerja)</div>
+              <div className="font-bold text-fg">
+                {inspection.demographic_profile.effective_adult_35_59.toLocaleString(
+                  "id-ID"
+                )}{" "}
+                <span className="text-xs font-normal text-fg-muted">
+                  efektif
+                </span>
+              </div>
+              <div className="text-xs text-fg-muted">
+                dari{" "}
+                {inspection.demographic_profile.adult_35_59_1km.toLocaleString(
+                  "id-ID"
+                )}{" "}
+                jiwa / 1 km
+              </div>
+            </div>
+          </div>
+          <p className="text-xs text-fg-secondary">
+            {inspection.demographic_profile.primary_persona_reason}
+          </p>
+        </section>
+      )}
+
       {/* Top 3 drivers + 2 watchouts */}
       {(topDrivers.length > 0 || topWatchouts.length > 0) && (
         <section aria-label="Pendorong dan hal yang perlu diwaspadai" className="space-y-3">

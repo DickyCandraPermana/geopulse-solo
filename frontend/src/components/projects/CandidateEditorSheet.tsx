@@ -17,6 +17,12 @@ import {
   parseRentInput,
   updateProjectLocation,
 } from "../../lib/projects";
+import {
+  formatPaybackMonths,
+  parseOptionalInt,
+  parseOptionalPercent,
+} from "../../lib/unitEconomics";
+import { UnitEconomicsSimulator } from "./UnitEconomicsSimulator";
 import type {
   CategoryType,
   LocationStatus,
@@ -72,6 +78,18 @@ export function CandidateEditorSheet({
   const [areaInput, setAreaInput] = useState(
     location.area_sqm != null ? String(location.area_sqm) : ""
   );
+  const [capexInput, setCapexInput] = useState(
+    location.initial_capex_idr != null ? String(location.initial_capex_idr) : ""
+  );
+  const [opexInput, setOpexInput] = useState(
+    location.monthly_opex_idr != null ? String(location.monthly_opex_idr) : ""
+  );
+  const [ticketInput, setTicketInput] = useState(
+    location.avg_ticket_idr != null ? String(location.avg_ticket_idr) : ""
+  );
+  const [cogsInput, setCogsInput] = useState(
+    location.cogs_pct != null ? String(location.cogs_pct) : ""
+  );
   const [fieldNotes, setFieldNotes] = useState(location.field_notes);
 
   const [saving, setSaving] = useState(false);
@@ -89,6 +107,18 @@ export function CandidateEditorSheet({
         : ""
     );
     setAreaInput(location.area_sqm != null ? String(location.area_sqm) : "");
+    setCapexInput(
+      location.initial_capex_idr != null
+        ? String(location.initial_capex_idr)
+        : ""
+    );
+    setOpexInput(
+      location.monthly_opex_idr != null ? String(location.monthly_opex_idr) : ""
+    );
+    setTicketInput(
+      location.avg_ticket_idr != null ? String(location.avg_ticket_idr) : ""
+    );
+    setCogsInput(location.cogs_pct != null ? String(location.cogs_pct) : "");
     setFieldNotes(location.field_notes);
     setConfirmDelete(false);
     setFormError(null);
@@ -99,6 +129,10 @@ export function CandidateEditorSheet({
     location.status,
     location.asking_rent_idr_year,
     location.area_sqm,
+    location.initial_capex_idr,
+    location.monthly_opex_idr,
+    location.avg_ticket_idr,
+    location.cogs_pct,
     location.field_notes,
   ]);
 
@@ -119,6 +153,10 @@ export function CandidateEditorSheet({
 
   const rentParsed = parseRentInput(rentInput);
   const areaParsed = parseAreaInput(areaInput);
+  const capexParsed = parseOptionalInt(capexInput, 0);
+  const opexParsed = parseOptionalInt(opexInput, 0);
+  const ticketParsed = parseOptionalInt(ticketInput, 1000);
+  const cogsParsed = parseOptionalPercent(cogsInput, 5, 85);
   const parsedRent = rentParsed.value;
   const parsedArea = areaParsed.value;
 
@@ -129,6 +167,14 @@ export function CandidateEditorSheet({
     parsedRent !== location.asking_rent_idr_year ||
     !areaParsed.valid ||
     parsedArea !== location.area_sqm ||
+    !capexParsed.valid ||
+    capexParsed.value !== (location.initial_capex_idr ?? null) ||
+    !opexParsed.valid ||
+    opexParsed.value !== (location.monthly_opex_idr ?? null) ||
+    !ticketParsed.valid ||
+    ticketParsed.value !== (location.avg_ticket_idr ?? null) ||
+    !cogsParsed.valid ||
+    cogsParsed.value !== (location.cogs_pct ?? null) ||
     fieldNotes.trim() !== location.field_notes;
 
   const rentHint = formatRentComparisonHint(
@@ -153,6 +199,22 @@ export function CandidateEditorSheet({
       setFormError("Luas bangunan harus lebih dari 0 m2.");
       return;
     }
+    if (!capexParsed.valid) {
+      setFormError("Modal awal (CAPEX) harus berupa angka bulat non-negatif.");
+      return;
+    }
+    if (!opexParsed.valid) {
+      setFormError("Opex bulanan harus berupa angka bulat non-negatif.");
+      return;
+    }
+    if (!ticketParsed.valid) {
+      setFormError("Rata-rata harga struk minimal Rp 1.000.");
+      return;
+    }
+    if (!cogsParsed.valid) {
+      setFormError("HPP bahan harus antara 5% sampai 85%.");
+      return;
+    }
     setSaving(true);
     setFormError(null);
     try {
@@ -161,6 +223,10 @@ export function CandidateEditorSheet({
         status,
         asking_rent_idr_year: parsedRent,
         area_sqm: parsedArea,
+        initial_capex_idr: capexParsed.value,
+        monthly_opex_idr: opexParsed.value,
+        avg_ticket_idr: ticketParsed.value,
+        cogs_pct: cogsParsed.value,
         field_notes: fieldNotes.trim(),
       });
       onUpdated(updated);
@@ -198,7 +264,7 @@ export function CandidateEditorSheet({
         role="dialog"
         aria-modal="true"
         aria-labelledby="candidate-editor-title"
-        className="relative z-10 flex h-full w-full max-w-md flex-col border-l border-line bg-surface"
+        className="relative z-10 flex h-full w-full max-w-xl flex-col border-l border-line bg-surface"
       >
         {/* Header */}
         <div className="flex items-start justify-between gap-3 border-b border-line px-5 py-4">
@@ -348,6 +414,33 @@ export function CandidateEditorSheet({
               <span>{rentHint.label}</span>
             </div>
 
+            <UnitEconomicsSimulator
+              category={category}
+              demographicProfile={location.demographic_profile}
+              suitabilityScore={null}
+              askingRentIdrYear={parsedRent}
+              areaSqm={parsedArea}
+              capexInput={capexInput}
+              opexInput={opexInput}
+              ticketInput={ticketInput}
+              cogsInput={cogsInput}
+              parsedCapex={capexParsed.value}
+              parsedOpex={opexParsed.value}
+              parsedTicket={ticketParsed.value}
+              parsedCogs={cogsParsed.value}
+              onCapexChange={setCapexInput}
+              onOpexChange={setOpexInput}
+              onTicketChange={setTicketInput}
+              onCogsChange={setCogsInput}
+              onResetDefaults={() => {
+                setCapexInput("");
+                setOpexInput("");
+                setTicketInput("");
+                setCogsInput("");
+              }}
+              serverSummary={location.unit_economics}
+            />
+
             <div>
               <label
                 htmlFor="edit-loc-notes"
@@ -422,11 +515,14 @@ export function CandidateEditorSheet({
           {/* Footer actions */}
           <div className="flex items-center justify-between gap-2 border-t border-line bg-surface px-5 py-3.5">
             <span className="text-xs text-fg-muted tabular-nums">
-              {location.opened_at
-                ? `Buka: ${new Date(location.opened_at).toLocaleDateString("id-ID")}`
-                : location.perwali_nsr_jt != null
-                ? `Perwali Rp ${location.perwali_nsr_jt.toFixed(1).replace(".", ",")} jt/m2/thn`
-                : "Kandidat tersimpan"}
+              {location.unit_economics?.scenarios?.[1]?.payback_months != null &&
+              location.asking_rent_idr_year
+                ? `Balik modal moderat: ${formatPaybackMonths(location.unit_economics.scenarios[1].payback_months)}`
+                : location.opened_at
+                  ? `Buka: ${new Date(location.opened_at).toLocaleDateString("id-ID")}`
+                  : location.perwali_nsr_jt != null
+                    ? `Perwali Rp ${location.perwali_nsr_jt.toFixed(1).replace(".", ",")} jt/m2/thn`
+                    : "Kandidat tersimpan"}
             </span>
 
             <button
