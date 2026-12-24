@@ -1,187 +1,101 @@
-# Design System: LokaPas (MVP 1)
+# Design System: LokaPas ("Solo Ledger")
 
-**Status:** Design Direction Source of Truth (Tentative brand name: `LokaPas`, centralized in `frontend/src/config/brand.ts`)  
-**Product Scope:** Panduan lokasi usaha UMKM & investor ruko di Kota Solo (Landing Page + Interactive Map Workspace + Pencarian Patokan + Perbandingan Lokasi + Ringkasan WhatsApp)
+**Status:** Design Direction Source of Truth (Opsi A: "Solo Ledger", selaras dengan [02_full_redesign_blueprint.md](docs/redesign/02_full_redesign_blueprint.md))  
+**Product Scope:** Panduan lokasi usaha UMKM & investor ruko Kota Surakarta dari **Pra-Sewa hingga Pasca-Buka** (Landing Page `/` + Interactive Map Workspace `/cek-lokasi` + Proyek Survei & Radar Cabang `/proyek`)
 
 ---
 
-## 1. Brand Identity, Atmosphere & Anti-Slop Dials
+## 1. Brand Identity, Atmosphere & Design Dials
 
 ### Positioning
-LokaPas adalah **teman cerdas sebelum teken sewa tempat usaha di Kota Solo**. Desainnya harus terasa seperti **aplikasi bisnis modern yang bersih, hangat, dan membumi** (setara produk ritel/keuangan modern Indonesia seperti Bibit atau Paper.id), **bukan** kokpit riset GIS gelap penuh angka statistik.
+LokaPas adalah **buku besar modern bagi pebisnis F&B Kota Solo**: hangat, tenang, membumi, dan profesional tanpa kaku. Desainnya memadukan kejelasan keputusan cepat untuk pemilik usaha (Raka/Sari) dengan kedalaman validasi akademik (Spatial Block CV, ablasi `full_wp_viirs`, Out-of-Fold SHAP, serta evaluasi forecast) di dalam akordeon tertutup default.
 
-### Wordmark & Emblem Policy
-- **MVP Placeholder Mark:** Ikon pin lokasi geometris di dalam kotak berujung membulat lembut (`Deep Solo Teal #0F766E`) dipadukan dengan wordmark **LokaPas** (`Plus Jakarta Sans` ExtraBold). Identitas ini adalah placeholder bersih yang konsisten sampai logo final dibuat khusus.
-- **Fleksibilitas Nama:** Seluruh nama brand, kota, dan kamus bahasa bisnis disimpan di `frontend/src/config/brand.ts` agar perubahan nama brand cukup dilakukan di satu file.
+### Wordmark & Mark
+- **Wordmark:** Ikon heksagon geometris **LokaPas** (`var(--brand)` dengan inti titik `var(--accent)`) dipadukan tipografi display **`Bricolage Grotesque`** ExtraBold (`tracking -0.03em`) dan sub-label statis `Kota Solo`.
+- **Single Source of Truth:** Nama brand, label kategori, kamus bahasa bisnis, serta delta fitur polaritas-sadar tersimpan terpusat di `frontend/src/config/brand.ts`.
 
-### Liveliness & Craft Dials
-- **ENERGY = 2 (Balanced):** Percaya diri, rapi, dan meyakinkan untuk keputusan modal usaha, tanpa terkesan kaku/kosong maupun terlalu ramai ala agensi iklan.
-- **RHYTHM = 3 (Varied):** Setiap bagian di landing page memiliki komposisi visual yang berbeda (split hero interaktif -> kontras editorial dua kolom -> contoh nyata Kota Solo dengan tab -> FAQ akordeon -> penutup terfokus). Dilarang mengulang grid 3 kartu identik antar bagian.
-- **MOTION = 2 (Purposeful):** Transisi halus pada buka-tutup drawer, perpindahan tab, hover tombol, serta animasi `flyTo` pada peta. Semua animasi wajib menghormati `prefers-reduced-motion: reduce`.
-
----
-
-## 2. Visual Theme & Modes (Light-First + First-Class Dark Mode)
-
-- **Light Mode (Default):** Kanvas kertas gading hangat (`Warm Stone #FAFAF8`) dengan permukaan kerja putih bersih (`Pure Paper #FFFFFF`) dan basemap peta terang **Carto Voyager**. Alasan: pelaku usaha di Indonesia terbiasa membaca nama jalan, perempatan, dan patokan di peta terang seperti Google Maps.
-- **Dark Mode (Toggle Kelas Pertama, tersimpan di `localStorage` key `lokapas-theme`):** Kanvas slate malam yang tenang (`Deep Obsidian #0B1120`) dengan panel elevasi arang (`Elevated Charcoal #0F172A`) dan basemap **Carto Dark Matter**. Alasan: nyaman dipakai meninjau lokasi pada malam hari tanpa nuansa neon cyberpunk.
+### Craft Dials
+- **ENERGY = 2 (Balanced):** Meyakinkan untuk keputusan modal sewa ruko tanpa terasa steril atau berisik.
+- **RHYTHM = 3 (Varied):** Landing page bergantian komposisi (Hero split asimetris -> kontras editorial 2 kolom hairline -> 3 tab koridor interaktif -> strip 3 tahap Pra-Sewa ke Pasca-Buka -> FAQ akordeon -> CTA penutup).
+- **MOTION = 2 (Purposeful):** Kurva `--ease-out-ui: cubic-bezier(0.23, 1, 0.32, 1)` dan `--ease-drawer: cubic-bezier(0.32, 0.72, 0, 1)`. Menghormati `prefers-reduced-motion: reduce`.
 
 ---
 
-## 3. Color Palette & Semantic Roles
+## 2. Locked Tailwind v4 `@theme inline` Tokens (`frontend/src/index.css`)
 
-Dibatasi maksimal **2 warna inti + 1 aksen hangat** (di luar warna netral dan warna status semantik peta) agar hierarki visual tetap tajam:
+Dukungan penuh **Light Mode (default)** dan **Dark Mode** (kelas `.dark`, tersimpan di `localStorage` key `lokapas-theme`). Semua komponen wajib memakai token semantik ini tanpa warna mentah `bg-teal-600`, `bg-amber-500 text-white`, `dark:bg-slate-950`, atau aksen liar `indigo`/`cyan`.
 
-| Peran | Nama Deskriptif | Light Mode Hex | Dark Mode Hex | Fungsi & Alasan Satu Baris |
+| Token CSS Var | Utility Tailwind v4 | Light Mode | Dark Mode | Peran & Kontras WCAG AA |
 | :--- | :--- | :---: | :---: | :--- |
-| **Core Primary** | Deep Solo Teal | `#0F766E` (hover `#115E59`) | `#14B8A6` (surface `#0D9488/20`) | CTA utama, kategori usaha aktif, sel terpilih; memberi kesan aman, terpercaya, dan bertumbuh. |
-| **Warm Accent** | Warm Terracotta Amber | `#D97706` | `#F59E0B` | Peringatan kepadatan sedang & tombol eksplorasi area padat; memberi kehangatan lokal UMKM Solo. |
-| **Status: Lega** | Fresh Emerald | `#059669` | `#10B981` | Menandai area persaingan lega (<35%) dan rekomendasi lokasi geser. |
-| **Status: Sedang** | Honey Amber | `#D97706` | `#F59E0B` | Menandai area persaingan cukup ketat (35% hingga <65%). |
-| **Status: Padat** | Crisp Coral Rose | `#E11D48` | `#FB7185` | Menandai area terlalu padat saingan (≥65%) dan titik asal sebelum geser. |
-| **Canvas** | Warm Stone / Deep Obsidian | `#FAFAF8` | `#0B1120` | Latar utama halaman agar tidak menyilaukan mata di mode terang maupun gelap. |
-| **Surface** | Pure Paper / Elevated Charcoal | `#FFFFFF` | `#0F172A` | Latar kartu, navbar, dan panel inspeksi untuk memisahkan area kerja dari kanvas. |
-| **Border** | Subtle Stone / Slate Line | `#E2E8F0` | `#1E293B` | Garis tepi struktural 1px pengganti bayangan berat. |
-| **Text Primary** | Ink Slate / Crisp Snow | `#0F172A` | `#F8FAFC` | Judul, angka skor utama, dan label penting (kontras tinggi >12:1). |
-| **Text Secondary** | Muted Slate / Soft Mist | `#475569` | `#94A3B8` | Subjudul, deskripsi pendukung, dan keterangan metrik (lolos WCAG AA ≥4.5:1). |
+| `--surface-canvas` | `bg-canvas` | `#f7f6f2` | `#0c1312` | Latar kanvas utama hangat. |
+| `--surface-panel` | `bg-surface` | `#ffffff` | `#131d1b` | Panel header, drawer, modal, dan kartu utama. |
+| `--surface-elevated` | `bg-elevated` | `#efece6` | `#1a2724` | Input search, tab non-aktif, hover baris. |
+| `--line-subtle` | `border-line` | `#dcd9d0` | `#253330` | Garis pemisah struktural `1px` hairline. |
+| `--fg-primary` | `text-fg` | `#141a18` | `#f0f4f2` | Judul dan angka skor utama. |
+| `--fg-secondary` | `text-fg-secondary` | `#4a5552` | `#a3b5af` | Paragraf isi dan label pendukung. |
+| `--fg-muted` | `text-fg-muted` | `#596662` | `#899e97` | Metadata sekunder dan placeholder. |
+| `--brand` | `bg-brand` / `text-brand` / `border-brand` | `#0b5d56` | `#2dd4bf` | Deep Bengawan Teal; CTA utama, tab aktif, focus ring. |
+| `--brand-hover` | `hover:bg-brand-hover` | `#084742` | `#5eead4` | State hover tombol primer. |
+| `--brand-fg` | `text-brand-fg` | `#ffffff` | `#06201d` | Teks di atas tombol primer solid. |
+| `--brand-soft` | `bg-brand-soft` | `#e6f4f2` | `rgba(45, 212, 191, 0.14)` | Latar halus status terpilih & sorotan informasi. |
+| `--accent` | `bg-accent` / `text-accent` | `#b45309` | `#f59e0b` | Warm Solo Terracotta; aksen kontekstual & `Akses Jalan`. |
+| `--accent-fg` | `text-accent-fg` | `#ffffff` | `#1f1303` | Teks kontras tinggi di atas `--accent`. |
+| `--status-safe` / `-soft` | `text-status-safe` / `bg-status-safe-soft` | `#047857` / `#ecfdf5` | `#34d399` / `rgba(52, 211, 153, 0.14)` | Status `Lega` / `Sangat Direkomendasikan`. |
+| `--status-warn` / `-soft` | `text-status-warn` / `bg-status-warn-soft` | `#92400e` / `#fffbeb` | `#fbbf24` / `rgba(251, 191, 36, 0.14)` | Status `Sedang` / peringatan ringan. |
+| `--status-danger` / `-soft` | `text-status-danger` / `bg-status-danger-soft` | `#be123c` / `#fff1f2` | `#fb7185` / `rgba(251, 113, 133, 0.14)` | Status `Terlalu Padat` / error / penurunan porsi. |
 
-**Larangan Warna Keras:**
-- Dilarang memakai gradien ungu-biru atau cyan-ungu ala AI generik.
-- Dilarang memberi efek *neon glow* pada kartu, badge, atau tombol.
-- Dilarang memakai garis vertikal berwarna di sisi kiri kartu (*colored left stripe*) sebagai hiasan.
-
----
-
-## 4. Typography & Tone of Voice
-
-### Font Family
-- **Utama:** `Plus Jakarta Sans` (bobot `400`, `500`, `600`, `700`, `800`). Dipilih karena dirancang oleh desainer Indonesia, berkarakter ramah sekaligus profesional untuk aplikasi bisnis modern.
-- **Angka:** Terapkan `font-variant-numeric: tabular-nums` pada seluruh skor, persentase, jarak meter, dan tabel perbandingan agar kolom sejajar rapi.
-- **Monospace:** Hanya dipakai sangat minimal untuk kode referensi pendek area (misal `#c0193f`) dan tabel validasi akademik di dalam akordeon tersembunyi.
-
-### Skala Tipografi
-- **Hero H1 (Landing):** `clamp(2.25rem, 4vw, 3.25rem)` (36px sampai 52px), ExtraBold (`800`), tracking `-0.025em`, line-height `1.12`.
-- **Section H2 (Landing):** `1.75rem` sampai `2rem` (28px sampai 32px), Bold (`700`), tracking `-0.02em`.
-- **Card / Panel Title:** `0.9375rem` sampai `1rem` (15px sampai 16px), Bold (`700`).
-- **Body Copy:** `0.875rem` sampai `0.9375rem` (14px sampai 15px), Regular (`400`), line-height `1.6`.
-- **Workspace Dense Metadata:** `0.6875rem` sampai `0.8125rem` (11px sampai 13px), Medium/Semibold.
-
-### Aturan Bahasa & Kejujuran Copywriting
-1. **Tanpa tanda hubung panjang (em dash):** Dilarang menulis karakter em dash di teks antarmuka pengguna; gunakan koma, titik, titik dua, atau tanda kurung.
-2. **Tanpa buzzword AI:** Dilarang menulis kata *"AI-Powered"*, *"Revolusioner"*, *"Next-Gen"*, *"Seamless"*, *"Cerdas Tanpa Batas"*.
-3. **Berbasis Data Nyata Saja:** Hanya tampilkan angka yang benar-benar berasal dari data DuckDB saat ini: **469 area di Kota Surakarta**, luas resmi **46,5 km²**, **349.006 tapak bangunan**, **15.875 lokasi & fasilitas**, serta **3 jenis usaha** (*Kedai Kopi*, *Laundry*, *Minimarket*). Dilarang membuat testimoni palsu, logo *"Trusted By"* fiktif, atau klaim persentase keberhasilan omzet.
-4. **Kamus Bahasa Pebisnis (Larangan Jargon di Layar Utama):**
-
-| Field / Konsep Teknis | Terjemahan End-User di UI |
-| :--- | :--- |
-| `net_feasibility` | **Skor Lokasi** (`0` sampai `100`) |
-| `suitability_score` | **Potensi Ramai** (`0%` sampai `100%`) |
-| `cannibalization_risk` | **Tingkat Saingan** (`Lega <35%`, `Sedang 35–65%`, `Terlalu Padat ≥65%`) |
-| `post_entry_market_share` | **Estimasi Porsi Pasar (+1 Gerai)** (`% pembeli sekitar`) |
-| `shap_contributions` | **Kenapa Skor Lokasi Ini Segini?** (`Poin Plus` & `Perlu Waspada`) |
-| `find_counterfactual` | **Carikan Lokasi Lebih Lega (< 1 km)** |
-| `building_count` & `res_buildings` | **Rumah & Bangunan Sekitar** |
-| `model_benchmarks` | Disimpan di modal **Tentang Data & Cara Kerja** dalam akordeon tertutup (*Untuk Analis & Akademik*) |
+### Semantik Warna Peta
+- **Tingkat Saingan (`risk`):** `#047857` -> `#D97706` -> `#BE123C` (light) dan `#10B981` -> `#F59E0B` -> `#FB7185` (dark). Opasitas poligon default **55%** agar nama jalan Solo tetap terbaca jelas.
+- **Akses Jalan (`roads`):** Skala *sequential* **tanpa merah**: `#CBD5CE` -> `#4B8B82` -> `#0B5D56` -> `#78350F` (light) dan `#1E3532` -> `#2C7A72` -> `#2DD4BF` -> `#FBBF24` (dark).
+- **Atribusi Peta Wajib:** `attributionControl: { compact: true }` selalu aktif di MapLibre.
 
 ---
 
-## 5. Geometry, Elevation & Surface Discipline
+## 3. Tipografi & Aturan Copywriting
 
-- **Hierarki Radius Sudut:**
-  - Tombol, input pencarian, dan badge kotak: membulat lembut (`10px` hingga `12px`).
-  - Kartu konten, panel drawer, dan tray mengambang: membulat sedang (`14px` hingga `16px`).
-  - Modal dialog: membulat lebar (`16px` hingga `20px`).
-  - Pill (`9999px`): **khusus** untuk chip status singkat (*"Sangat Direkomendasikan"*, *"Kota Solo"*) dan tombol segmen di dalam grup kecil. Jangan membuat semua tombol, input, dan kartu berbentuk kapsul.
-- **Disiplin Elevasi & Blur:**
-  - Navbar, drawer samping, dan kartu di halaman landing memakai permukaan solid dengan border `1px` yang tegas (tanpa efek kaca buram berlebihan).
-  - Efek `backdrop-blur` dibatasi maksimal pada **2 overlay peta mengambang** (tooltip hover heksagon dan kotak legenda peta).
-  - Bayangan lembut (*soft shadow*) hanya untuk elemen yang memang mengambang di atas peta (tooltip, legenda, tray perbandingan) dan modal.
-
----
-
-## 6. MVP 1 Information Architecture & Page Composition
-
-Aplikasi SPA memiliki **2 rute utama** (langsung didukung oleh fallback `serve_spa` FastAPI):
-- `/` : **Landing Page LokaPas** (membangun kepercayaan dan langsung membawa pengguna masuk ke titik incarannya).
-- `/cek-lokasi` : **Workspace Peta Interaktif** (peta Solo, pencarian patokan, inspeksi detail, rekomendasi geser, perbandingan 2 hingga 3 lokasi, dan salin ringkasan WhatsApp).
-
-### A. Blueprint Landing Page (`/`)
-Susunan bagian dibuat bervariasi secara ritmis sesuai konteks bisnis:
-
-1. **Navbar Minimalis:**
-   - Kiri: Logo **LokaPas** + chip **Kota Solo**.
-   - Tengah: 3 tautan jangkar yang benar-benar ada di halaman (`Cara Kerja`, `Contoh Solo`, `Pertanyaan`).
-   - Kanan: Tombol ganti tema Terang/Gelap + CTA utama **`Buka Peta Solo`** (langsung ke `/cek-lokasi`).
-2. **Hero Split Asimetris + Instant Entry Bar:**
-   - **Kolom Kiri:** Headline *"Cek keramaian dan saingan sebelum teken sewa tempat di Solo."*, subheadline 2 baris tentang mengukur potensi ramai dan mencari titik geser kurang dari 1 km, diikuti **Widget Cek Cepat**:
-     - Pilihan jenis usaha (`Kedai Kopi`, `Laundry`, `Minimarket`).
-     - Pilihan/input area atau patokan populer di Solo (misal *Koridor Slamet Riyadi*, *Kawasan UNS Kentingan*, *Manahan & Banjarsari*, *Pasar Gede & Balapan*, atau ketik patokan seperti *"UNS"*, *"Paragon"*).
-     - Tombol primer **`Cek Lokasi Sekarang`** yang langsung membawa ke `/cek-lokasi` dalam keadaan sudah fokus ke titik tersebut.
-     - Strip fakta jujur di bawah form: *"Gratis tanpa daftar · 469 area Kota Surakarta · 349.006 data bangunan nyata"*.
-   - **Kolom Kanan:** Kartu **Simulasi Nyata Kota Solo** (menampilkan perbandingan nyata 1 titik ramai yang terlalu padat vs 1 titik geser yang lebih lega dari data API/DuckDB, lengkap dengan tombol *"Lihat di Peta"*). Bukan gambar ilustrasi generik atau skeleton abu-abu.
-3. **Bagian 2: Kontras Editorial ("Buka Pakai Feeling vs Buka Pakai Data"):**
-   - Dua kolom kontras tipis (bukan grid 3 kartu identik) membandingkan risiko survei tebak-tebakan (salah pilih sisi jalan 500 m, saingan menumpuk dalam radius 1 km, uang sewa ruko tertahan) melawan langkah konkret LokaPas (cek porsi pasar +1 gerai, pahami pendorong keramaian, temukan alternatif geser < 1 km).
-4. **Bagian 3: Showcase Kasus Nyata Kota Solo (`#contoh-solo`):**
-   - Tab kategori (`Kedai Kopi`, `Laundry`, `Minimarket`) yang mengambil data langsung dari API `/api/v1/hexgrid` untuk menampilkan perbandingan side-by-side 2 area nyata di Solo: **Area Padat Saingan** vs **Area Peluang Terbaik**, dengan satu klik untuk langsung membukanya di `/cek-lokasi`.
-5. **Bagian 4: Pertanyaan Umum Calon Pebisnis (`#pertanyaan`):**
-   - Akordeon 5 pertanyaan relevan produk:
-     1. *Apakah LokaPas gratis dan perlu membuat akun?*
-     2. *Dari mana data bangunan, jalan, dan tempat usaha Solo berasal?*
-     3. *Apakah skor tinggi berarti usaha saya pasti langsung ramai?*
-     4. *Bagaimana cara membandingkan 2 atau 3 calon ruko sekaligus?*
-     5. *Kenapa cakupannya baru tersedia untuk Kota Solo?*
-6. **Bagian 5: Penutup Terfokus & Footer Ringkas 1 Baris:**
-   - Ajakan menutup yang jelas (**`Buka Peta Interaktif Solo`**) dan footer ringkas 1 baris (nama brand, cakupan Kota Surakarta, tombol pembuka modal **Tentang Data & Validasi**). Tanpa footer 4 kolom palsu.
-
-### B. Blueprint Workspace Peta (`/cek-lokasi`)
-1. **Top Control Bar:**
-   - Logo **LokaPas** (klik untuk kembali ke beranda `/`).
-   - Switcher kategori (`Kedai Kopi`, `Laundry`, `Minimarket`).
-   - **Pencarian Patokan / Kawasan Solo:** Input pencarian cepat (`GET /api/v1/search?q=...` di tabel `poi_entities` & `h3_cells`) dengan dropdown hasil (nama tempat/kawasan + jarak/area) yang langsung menyeleksi dan `flyTo` ke sel H3 terkait.
-   - Filter kepadatan (`Semua`, `Lega`, `Sedang`, `Padat`), toggle `3D`, toggle `Sekitar`, tombol tema Terang/Gelap, tombol `Sumber Data`, dan tombol `Contoh Area Padat`.
-2. **Kanvas Peta (`SoloHexMap`):**
-   - Basemap terang Carto Voyager (atau Dark Matter saat mode gelap), garis batas resmi Kota Surakarta, heksagon 3D, busur relokasi `< 1 km`, tooltip hover yang terjepit aman di dalam area peta, dan legenda ringkas.
-   - **Floating Compare Tray (Bawah-Tengah Peta):** Muncul hanya saat user menyimpan minimal 1 lokasi (`localStorage`), menampilkan jumlah kandidat (`1–3 lokasi disimpan`) dan tombol **`Bandingkan Lokasi`** serta tombol hapus cepat.
-3. **Inspector Drawer (Kanan, 420px desktop / penuh di mobile saat aktif):**
-   - **Empty state:** Panduan singkat 3 langkah + tombol **`Lihat Peluang Terbaik`** & **`Contoh Area Padat`**.
-   - **Loading state:** Spinner + pesan jelas *"Memuat profil area & hitungan saingan..."*.
-   - **Error state:** Banner merah lembut dengan tombol **`Coba Lagi`**.
-   - **Selected state:**
-     - Header kawasan + kesimpulan lokasi + 3 skor utama (*Skor Lokasi*, *Potensi Ramai*, *Tingkat Saingan*) + *Estimasi Porsi Pasar (+1 Gerai)*.
-     - CTA utama **`Carikan Lokasi Lebih Lega (< 1 km)`** -> menampilkan kartu perbandingan Sebelum vs Sesudah + perubahan faktor utama.
-     - Baris aksi bisnis: **`Simpan Bandingkan`** (maks 3 sel), **`Salin Ringkasan WA`** (format teks rapi berisi nama kawasan, skor, saingan, rekomendasi geser jika ada, dan tautan koordinat Google Maps), serta **`Cetak`** (`window.print()` / ringkasan bersih).
-     - Kartu konteks bisnis (Saingan Sejenis, Rumah & Bangunan, Akses Jalan, Pusat Keramaian), rincian faktor (*Kenapa Skor Lokasi Ini Segini?*), dan daftar tempat & saingan terdekat.
-4. **Modal Bandingkan Lokasi (2 hingga 3 Kandidat):**
-   - Tabel perbandingan berdampingan untuk 2 hingga 3 lokasi yang disimpan, menyorot nilai terbaik di tiap baris (Skor Lokasi tertinggi, Tingkat Saingan terendah, Porsi Pasar tertinggi, Saingan 1 km paling sedikit, Rumah/Kos terbanyak), tombol **`Fokus di Peta`**, **`Hapus`**, dan **`Salin Perbandingan WA`**.
-5. **Modal Tentang Data & Cara Kerja (`BenchmarkModal`):**
-   - Bagian atas ramah end-user (3 kartu penjelasan sumber data nyata Solo, simulasi porsi pasar +1 gerai, dan transparansi alasan).
-   - Bagian bawah akordeon tertutup default: **"Lihat Detail Validasi Model (Untuk Analis & Akademik)"** berisi tabel evaluasi 5-Fold Spatial Block CV dan ablasi fitur untuk sidang TA.
+- **Display (`--font-display`):** `Bricolage Grotesque` (`600`, `700`, `800`) untuk headline, modal title, dan angka skor jangkar besar.
+- **UI & Body (`--font-sans`):** `Plus Jakarta Sans` (`400`, `500`, `600`, `700`, `800`) untuk seluruh teks antarmuka Bahasa Indonesia.
+- **Mono (`--font-mono`):** `IBM Plex Mono` (`400`, `500`) terbatas pada ID H3 ringkas, kode shortcut `/`, dan tabel validasi model akademik.
+- **Batas Ukuran & Angka:** Minimum `13px` untuk body copy, `12px` untuk metadata, dan `tabular-nums` wajib pada skor, persentase, meter, dan harga sewa.
+- **Aturan Bahasa:**
+  - Zero em dash (`\u2014`) di teks UI.
+  - Istilah peta seragam: **Tingkat Saingan** (bukan campur `Risiko`).
+  - `formatHumanDelta` di `brand.ts` bersifat **polaritas-sadar** agar penurunan hambatan (seperti `restricted_road_ratio`, `dist_campus_km`, atau jumlah kompetitor) dijelaskan sebagai perbaikan positif.
+  - Mode kategori tunggal (`isSingleCategoryMode()`) menampilkan teks statis `Kedai Kopi` tanpa membocorkan instruksi multi-kategori.
 
 ---
 
-## 7. Responsiveness, Accessibility & Resilience Checklist
+## 4. Arsitektur Rute & Komponen v2
 
-- **Responsif & Target Sentuh:**
-  - Seluruh breakpoint (`375px` mobile, `768px` tablet, `1280px+` desktop) bebas *horizontal overflow*.
-  - Semua tombol dan kontrol interaktif di mobile memenuhi ukuran sentuh minimal `44px`.
-  - Di mobile (`< 768px`), `InspectorDrawer` tampil rapi sebagai panel penuh / overlay dengan tombol tutup yang jelas agar peta tetap bisa diakses kembali.
-- **Aksesibilitas Keyboard & Kontras:**
-  - Seluruh elemen interaktif menggunakan tag semantik (`<button>`, `<a href>`, `<label>`) dengan `cursor: pointer`, ring fokus terlihat (`focus-visible:ring-2 focus-visible:ring-teal-600`), serta modal/dropdown dapat ditutup dengan tombol `Escape`.
-  - Kontras teks di mode terang maupun gelap wajib memenuhi WCAG AA (≥4.5:1 untuk teks normal, ≥3:1 untuk teks besar).
-- **Resilience UI States:**
-  - Setiap komponen pemuat data memiliki 3 state wajib: **Loading**, **Empty**, dan **Error** (beserta penanganan pembatalan request `AbortController`).
-- **Verifikasi Lintas Mode:**
-  - Kedua tema (**Light** dan **Dark**) dan seluruh rute (`/` dan `/cek-lokasi`) wajib diuji klik satu per satu sebelum dinyatakan selesai.
+Aplikasi memakai **1 shell header seragam (`56px` desktop / `52px` mobile)** lintas workspace dengan 3 rute SPA (`frontend/src/lib/routes.ts`):
+
+1. **`/` (`LandingPage.tsx`)**
+   - Navbar solid `56px` (`LokaPas | Kota Solo`, tautan jangkar, `Masuk` / `Proyek & Radar`, toggle tema, `Buka Peta`).
+   - Hero split asimetris (`48%`/`52%`) dengan widget pencarian patokan Solo + pratinjau SVG interaktif Kota Surakarta (klik poligon/pin langsung menuju `/cek-lokasi?h3=...`).
+   - Kontras editorial 2 kolom hairline tanpa kartu kembar.
+   - Tab interaktif 3 koridor nyata (`Slamet Riyadi`, `UNS Kentingan`, `Manahan`) dengan error recovery jujur (`Coba Lagi`).
+   - Strip 3 tahap **Pra-Sewa -> Negosiasi -> Pasca-Buka**, FAQ jujur v2 (5 item), dan footer 1 baris.
+2. **`/cek-lokasi` (`TopControlBar.tsx` + `SoloHexMap.tsx` + `InspectorDrawer.tsx`)**
+   - Layout `h-dvh`, sinkronisasi penuh URL `?h3=` via `window.history.replaceState`.
+   - `TopControlBar`: `sr-only` `<h1>`, shortcut `/` fokus pencarian, indikator `{terfilter} dari {total} area`, serta dropdown `Akun` yang memisahkan `Keluar` dari tombol tema.
+   - `SoloHexMap` + modul `components/map/*`: kontrol filter 1 baris, popover `Layer`, `MapLegend` (mobile via chip `? Legenda`), `MapCompareTray` anti-overlap, serta `MapAreaListDrawer` ramah keyboard.
+   - `InspectorDrawer` + modul `components/inspector/*`: desktop idle berupa kartu mengambang ramping `w-80`; mobile berupa **bottom sheet 3-stop** (`peek` / `half` / `full`) via `useInspectorSheet`. Progressive disclosure 4 tingkat (`Summary Verdict`, `Ringkas & POI`, `Faktor & Geser` dengan `CounterfactualCard` + `ShapWaterfallChart`, serta `Tren & Sewa` dengan `ForecastPanel` + akordeon tertutup `InspectorAnalystDetails`).
+3. **`/proyek` (`ProjectsView.tsx` + modul `components/projects/*`)**
+   - Header seragam + `<h1>Proyek Survei & Radar Cabang</h1>` + 2 tab tingkat atas:
+     - **`Survei Pra-Sewa`**: master-detail (`ProjectSidebarList`, `LocalCompareImportBanner`, `CandidateTable` hairline `tabular-nums`, dan slide-over `CandidateEditorSheet` dengan kalkulasi `Rp/bln`).
+     - **`Radar Cabang`**: papan portofolio cabang berstatus `Sudah Buka` beserta `RadarPanel` lapang untuk memantau kompetitor baru dan verifikasi status POI (`Sudah Tutup` / `Bukan Kompetitor`).
+   - Error `fetchProjects` tidak pernah ditelan menjadi empty state; selalu menampilkan banner error + `Coba Lagi`.
+
+### Utilitas Aksesibilitas & Feedback Bersama
+- `components/ui/AccessibleDialog.tsx`: fondasi dialog standar (`role="dialog"`, `aria-modal="true"`, `aria-labelledby`, focus trap, return focus, `Escape`, backdrop click) dipakai oleh `AuthModal`, `BenchmarkModal`, dan `CompareModal`.
+- `components/ui/ToastBanner.tsx`: pemberitahuan `role="status"` dengan dukungan aksi **Undo 5 detik** (dipakai saat mengosongkan daftar perbandingan cepat) dan konfirmasi simpan ke proyek.
+- `BenchmarkModal.tsx`: menyertakan label `full_wp_viirs: "Lengkap + Kepadatan Penduduk & Aktivitas Malam"` di akordeon evaluasi 5-Fold Spatial Block CV.
 
 ---
 
-## 8. Decision Rationale Ledger
+## 5. Checklist Resiliensi & Guardrail
 
-| Keputusan | Alasan Satu Baris |
-| :--- | :--- |
-| **Light-first + Carto Voyager default** | Pebisnis Indonesia membaca patokan jalan dan kawasan Solo paling cepat di peta terang yang familier, sambil tetap menyediakan mode gelap bagi pengguna malam hari. |
-| **Deep Solo Teal (`#0F766E`) + Amber (`#D97706`)** | Menggantikan neon cyberpunk dengan palet yang memberi rasa aman finansial sekaligus kehangatan sektor UMKM lokal. |
-| **Font `Plus Jakarta Sans`** | Huruf modern buatan desainer Indonesia yang sangat nyaman dibaca untuk copywriting bahasa Indonesia dan angka skor bisnis. |
-| **Landing page dengan Instant Entry Bar** | Pengunjung baru paham nilai produk dalam 10 detik dan langsung melompat ke titik incarannya di peta tanpa kebingungan menghadapi 469 poligon kosong. |
-| **Kamus end-user + validasi di akordeon tertutup** | Pemilik usaha mendapat kejelasan keputusan tanpa jargon statistik, sementara dosen/analis tetap bisa membuka bukti Spatial CV kapan saja. |
-| **Simpan/Bandingkan + Salin Ringkasan WA** | Menjawab kebiasaan nyata pembuka usaha di Indonesia yang membandingkan 2 sampai 3 ruko lalu berdiskusi dengan partner lewat WhatsApp sebelum menyewa. |
+- Setiap pemuatan data (`fetchHexgrid`, `inspectCell`, `fetchProjects`, `fetchMonitors`, `fetchAlerts`, `fetchBenchmarks`) memiliki state `loading`, `empty`, dan `error + Coba Lagi`.
+- Alur magic-link menyimpan `returnTo` secara aman di `sessionStorage` agar pengguna kembali ke halaman/lokasi sebelumnya.
+- Flat hairline dividers (`border-b border-line`), hindari *nested card soup* 4 lapis.
+- Seluruh tombol interaktif di mobile memenuhi area sentuh nyaman dan tidak memakai `h-screen` agar aman pada browser mobile dengan bilah alamat dinamis.

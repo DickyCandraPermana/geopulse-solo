@@ -6,9 +6,7 @@ import {
   Loader2,
   Lock,
   Mail,
-  Sparkles,
   User,
-  X,
 } from "lucide-react";
 import { BRAND } from "../config/brand";
 import {
@@ -19,6 +17,7 @@ import {
   verifyMagicLink,
 } from "../lib/auth";
 import type { UserResponse } from "../types/geopulse";
+import { AccessibleDialog } from "./ui/AccessibleDialog";
 
 type AuthMode = "login" | "register" | "magic";
 
@@ -87,14 +86,10 @@ export function AuthModal({
   }, [initialMagicToken]);
 
   useEffect(() => {
-    if (!open) return;
-    setErrorMsg(null);
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
+    if (open) {
+      setErrorMsg(null);
+    }
+  }, [open]);
 
   // Initialize official Google Sign-In button only when Google Client ID is set
   useEffect(() => {
@@ -161,8 +156,6 @@ export function AuthModal({
     };
   }, [open, onAuthenticated, onClose]);
 
-  if (!open) return null;
-
   const handlePasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitting(true);
@@ -228,227 +221,96 @@ export function AuthModal({
     }
   };
 
+  const inputClass =
+    "min-h-[44px] w-full rounded-[10px] border border-line bg-canvas pl-9 pr-3 text-[13px] text-fg placeholder:text-fg-muted focus:border-brand focus:bg-surface focus:outline-hidden";
+
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4 backdrop-blur-xs dark:bg-slate-950/80"
-      onClick={onClose}
-      role="dialog"
-      aria-modal="true"
-      aria-label="Masuk ke Akun LokaPas"
+    <AccessibleDialog
+      open={open}
+      onClose={onClose}
+      titleId="auth-dialog-title"
+      title={`Masuk ke ${BRAND.name}`}
+      subtitle={
+        contextMessage ??
+        "Simpan kandidat lokasi, catat harga sewa ruko, dan pantau cabang yang sudah buka."
+      }
+      maxWidthClass="max-w-md"
+      closeLabel="Tutup jendela masuk"
     >
-      <div
-        className="w-full max-w-md rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden dark:border-slate-800 dark:bg-slate-950"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Header */}
-        <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-5 py-4 dark:border-slate-800">
-          <div>
-            <h2 className="text-base font-extrabold text-slate-900 dark:text-white">
-              Masuk ke {BRAND.name}
-            </h2>
-            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-              {contextMessage ??
-                "Simpan kandidat lokasi, catat harga sewa ruko, dan pantau cabang yang sudah buka."}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-900 dark:hover:text-white"
-            aria-label="Tutup jendela masuk"
-          >
-            <X className="h-4 w-4" />
-          </button>
+      <div className="space-y-4">
+        {/* Mode Tabs */}
+        <div
+          className="grid grid-cols-3 gap-1 rounded-[10px] bg-elevated p-1"
+          role="tablist"
+          aria-label="Pilih cara masuk"
+        >
+          {(
+            [
+              { id: "login", label: "Masuk" },
+              { id: "register", label: "Daftar" },
+              { id: "magic", label: "Tautan Email" },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={mode === tab.id}
+              onClick={() => {
+                setMode(tab.id);
+                setErrorMsg(null);
+              }}
+              className={`min-h-[38px] rounded-[8px] px-2 py-1.5 text-xs font-semibold transition ${
+                mode === tab.id
+                  ? "bg-surface text-brand shadow-xs"
+                  : "text-fg-secondary hover:text-fg"
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
         </div>
 
-        <div className="p-5 space-y-4 max-h-[82vh] overflow-y-auto">
-          {/* Mode Tabs */}
+        {errorMsg && (
           <div
-            className="grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1 dark:bg-slate-900"
-            role="tablist"
-            aria-label="Pilih cara masuk"
+            role="alert"
+            className="flex items-start gap-2 rounded-[10px] border border-status-danger/30 bg-status-danger-soft p-3 text-[13px] text-status-danger"
           >
-            {(
-              [
-                { id: "login", label: "Masuk" },
-                { id: "register", label: "Daftar" },
-                { id: "magic", label: "Tautan Email" },
-              ] as const
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={mode === tab.id}
-                onClick={() => {
-                  setMode(tab.id);
-                  setErrorMsg(null);
-                }}
-                className={`min-h-[36px] rounded-lg px-2 py-1.5 text-xs font-semibold transition ${
-                  mode === tab.id
-                    ? "bg-white text-teal-700 shadow-2xs dark:bg-slate-800 dark:text-teal-300"
-                    : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{errorMsg}</span>
           </div>
+        )}
 
-          {errorMsg && (
-            <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700 dark:border-rose-500/30 dark:bg-rose-950/50 dark:text-rose-200">
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-500" aria-hidden="true" />
-              <span>{errorMsg}</span>
-            </div>
-          )}
-
-          {mode === "magic" ? (
-            <div className="space-y-4">
-              {magicSentMsg && (
-                <div className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-950/40 dark:text-emerald-200">
-                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />
-                  <span>{magicSentMsg}</span>
-                </div>
-              )}
-
-              <form onSubmit={handleRequestMagicLink} className="space-y-3">
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                    Alamat Email
-                  </label>
-                  <div className="relative">
-                    <Mail
-                      className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
-                      aria-hidden="true"
-                    />
-                    <input
-                      type="email"
-                      required
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="nama@usaha.id"
-                      className="min-h-[42px] w-full rounded-xl border border-slate-200 bg-stone-50/80 pl-9 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:bg-white focus:outline-hidden dark:border-slate-700 dark:bg-slate-900 dark:text-white dark:focus:border-teal-400"
-                    />
-                  </div>
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-teal-600 px-4 py-2.5 text-xs font-bold text-white shadow-xs hover:bg-teal-500 disabled:opacity-60 transition"
-                >
-                  {submitting ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Sparkles className="h-4 w-4" aria-hidden="true" />
-                  )}
-                  Kirim Tautan Masuk
-                </button>
-              </form>
-
-              <div className="border-t border-slate-100 pt-3 dark:border-slate-800">
-                <button
-                  type="button"
-                  onClick={() => setShowTokenEntry((v) => !v)}
-                  className="text-xs font-semibold text-teal-700 hover:underline dark:text-teal-300"
-                >
-                  {showTokenEntry
-                    ? "Sembunyikan input token tautan"
-                    : "Sudah punya token dari tautan email?"}
-                </button>
-
-                {showTokenEntry && (
-                  <form onSubmit={handleVerifyMagicToken} className="mt-2.5 space-y-2.5">
-                    <div className="relative">
-                      <KeyRound
-                        className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
-                        aria-hidden="true"
-                      />
-                      <input
-                        type="text"
-                        required
-                        minLength={10}
-                        value={magicToken}
-                        onChange={(e) => setMagicToken(e.target.value)}
-                        placeholder="Tempel token tautan masuk di sini"
-                        className="min-h-[40px] w-full rounded-xl border border-slate-200 bg-stone-50/80 pl-9 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:bg-white focus:outline-hidden dark:border-slate-700 dark:bg-slate-900 dark:text-white"
-                      />
-                    </div>
-                    <button
-                      type="submit"
-                      disabled={submitting}
-                      className="flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl border border-teal-200 bg-teal-50 px-3 py-2 text-xs font-bold text-teal-800 hover:bg-teal-100 disabled:opacity-60 dark:border-teal-500/30 dark:bg-teal-500/15 dark:text-teal-200 transition"
-                    >
-                      Verifikasi Token Tautan
-                    </button>
-                  </form>
-                )}
+        {mode === "magic" ? (
+          <div className="space-y-4">
+            {magicSentMsg && (
+              <div className="flex items-start gap-2 rounded-[10px] border border-status-safe/30 bg-status-safe-soft p-3 text-[13px] text-status-safe">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{magicSentMsg}</span>
               </div>
-            </div>
-          ) : (
-            <form onSubmit={handlePasswordSubmit} className="space-y-3">
-              {mode === "register" && (
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                    Nama Lengkap
-                  </label>
-                  <div className="relative">
-                    <User
-                      className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
-                      aria-hidden="true"
-                    />
-                    <input
-                      type="text"
-                      value={fullName}
-                      onChange={(e) => setFullName(e.target.value)}
-                      placeholder="Budi Santoso"
-                      className="min-h-[42px] w-full rounded-xl border border-slate-200 bg-stone-50/80 pl-9 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:bg-white focus:outline-hidden dark:border-slate-700 dark:bg-slate-900 dark:text-white dark:focus:border-teal-400"
-                    />
-                  </div>
-                </div>
-              )}
+            )}
 
+            <form onSubmit={handleRequestMagicLink} className="space-y-3">
               <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                <label
+                  htmlFor="auth-magic-email"
+                  className="mb-1.5 block text-xs font-semibold text-fg-secondary"
+                >
                   Alamat Email
                 </label>
                 <div className="relative">
                   <Mail
-                    className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+                    className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-fg-muted"
                     aria-hidden="true"
                   />
                   <input
+                    id="auth-magic-email"
                     type="email"
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="nama@usaha.id"
-                    className="min-h-[42px] w-full rounded-xl border border-slate-200 bg-stone-50/80 pl-9 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:bg-white focus:outline-hidden dark:border-slate-700 dark:bg-slate-900 dark:text-white dark:focus:border-teal-400"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  Kata Sandi {mode === "register" ? "(minimal 8 karakter)" : ""}
-                </label>
-                <div className="relative">
-                  <Lock
-                    className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
-                    aria-hidden="true"
-                  />
-                  <input
-                    type="password"
-                    required
-                    minLength={mode === "register" ? 8 : 1}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder={
-                      mode === "register"
-                        ? "Minimal 8 karakter"
-                        : "Masukkan kata sandi"
-                    }
-                    className="min-h-[42px] w-full rounded-xl border border-slate-200 bg-stone-50/80 pl-9 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:bg-white focus:outline-hidden dark:border-slate-700 dark:bg-slate-900 dark:text-white dark:focus:border-teal-400"
+                    className={inputClass}
                   />
                 </div>
               </div>
@@ -456,68 +318,216 @@ export function AuthModal({
               <button
                 type="submit"
                 disabled={submitting}
-                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-teal-600 px-4 py-2.5 text-xs font-bold text-white shadow-xs hover:bg-teal-500 disabled:opacity-60 transition"
+                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-[10px] bg-brand px-4 py-2.5 text-[13px] font-semibold text-brand-fg transition hover:bg-brand-hover disabled:opacity-60"
               >
-                {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
-                {mode === "register" ? "Buat Akun LokaPas" : "Masuk ke Akun"}
+                {submitting ? (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Mail className="h-4 w-4" aria-hidden="true" />
+                )}
+                Kirim Tautan Masuk
               </button>
             </form>
-          )}
 
-          {/* Google OAuth Section */}
-          <div className="border-t border-slate-200 pt-4 space-y-2.5 dark:border-slate-800">
-            <div className="text-center text-[11px] font-medium text-slate-500 dark:text-slate-400">
-              Atau lanjutkan dengan Google
+            <div className="border-t border-line pt-3">
+              <button
+                type="button"
+                onClick={() => setShowTokenEntry((v) => !v)}
+                className="text-xs font-semibold text-brand hover:underline"
+              >
+                {showTokenEntry
+                  ? "Sembunyikan input token tautan"
+                  : "Sudah punya token dari tautan email?"}
+              </button>
+
+              {showTokenEntry && (
+                <form onSubmit={handleVerifyMagicToken} className="mt-3 space-y-2.5">
+                  <div>
+                    <label
+                      htmlFor="auth-magic-token"
+                      className="mb-1.5 block text-xs font-semibold text-fg-secondary"
+                    >
+                      Token Tautan Email
+                    </label>
+                    <div className="relative">
+                      <KeyRound
+                        className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-fg-muted"
+                        aria-hidden="true"
+                      />
+                      <input
+                        id="auth-magic-token"
+                        type="text"
+                        required
+                        minLength={10}
+                        value={magicToken}
+                        onChange={(e) => setMagicToken(e.target.value)}
+                        placeholder="Tempel token tautan masuk di sini"
+                        className={inputClass}
+                      />
+                    </div>
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={submitting}
+                    className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-[10px] border border-brand/30 bg-brand-soft px-3 py-2 text-[13px] font-semibold text-brand transition hover:opacity-90 disabled:opacity-60"
+                  >
+                    Verifikasi Token Tautan
+                  </button>
+                </form>
+              )}
+            </div>
+          </div>
+        ) : (
+          <form onSubmit={handlePasswordSubmit} className="space-y-3">
+            {mode === "register" && (
+              <div>
+                <label
+                  htmlFor="auth-full-name"
+                  className="mb-1.5 block text-xs font-semibold text-fg-secondary"
+                >
+                  Nama Lengkap
+                </label>
+                <div className="relative">
+                  <User
+                    className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-fg-muted"
+                    aria-hidden="true"
+                  />
+                  <input
+                    id="auth-full-name"
+                    type="text"
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    placeholder="Budi Santoso"
+                    className={inputClass}
+                  />
+                </div>
+              </div>
+            )}
+
+            <div>
+              <label
+                htmlFor="auth-email"
+                className="mb-1.5 block text-xs font-semibold text-fg-secondary"
+              >
+                Alamat Email
+              </label>
+              <div className="relative">
+                <Mail
+                  className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-fg-muted"
+                  aria-hidden="true"
+                />
+                <input
+                  id="auth-email"
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="nama@usaha.id"
+                  className={inputClass}
+                />
+              </div>
             </div>
 
-            {GOOGLE_CLIENT_ID ? (
-              <div ref={googleBtnRef} className="flex justify-center min-h-[40px]" />
-            ) : import.meta.env.DEV ? (
-              <div className="space-y-2">
-                <button
-                  type="button"
-                  onClick={() => setShowDevGoogle((v) => !v)}
-                  className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 transition"
-                >
-                  <span className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-slate-100 text-[10px] font-extrabold text-teal-700 dark:bg-slate-800 dark:text-teal-300">
-                    G
-                  </span>
-                  <span>Lanjutkan dengan Google</span>
-                </button>
-
-                {showDevGoogle && (
-                  <form
-                    onSubmit={handleDevGoogleSubmit}
-                    className="rounded-xl border border-slate-200 bg-stone-50/80 p-3 space-y-2 dark:border-slate-800 dark:bg-slate-900/70"
-                  >
-                    <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
-                      Mode pengembangan lokal: tempel Google ID Token untuk verifikasi langsung melalui server.
-                    </p>
-                    <input
-                      type="text"
-                      value={googleIdTokenInput}
-                      onChange={(e) => setGoogleIdTokenInput(e.target.value)}
-                      placeholder="Tempel Google ID token..."
-                      className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                    />
-                    <button
-                      type="submit"
-                      disabled={submitting || googleIdTokenInput.trim().length < 10}
-                      className="min-h-[36px] w-full rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-teal-600 dark:hover:bg-teal-500"
-                    >
-                      Verifikasi Token Google
-                    </button>
-                  </form>
-                )}
+            <div>
+              <label
+                htmlFor="auth-password"
+                className="mb-1.5 block text-xs font-semibold text-fg-secondary"
+              >
+                Kata Sandi {mode === "register" ? "(minimal 8 karakter)" : ""}
+              </label>
+              <div className="relative">
+                <Lock
+                  className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-fg-muted"
+                  aria-hidden="true"
+                />
+                <input
+                  id="auth-password"
+                  type="password"
+                  required
+                  minLength={mode === "register" ? 8 : 1}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder={
+                    mode === "register"
+                      ? "Minimal 8 karakter"
+                      : "Masukkan kata sandi"
+                  }
+                  className={inputClass}
+                />
               </div>
-            ) : (
-              <p className="rounded-xl border border-slate-200 bg-stone-50/80 px-3 py-2.5 text-center text-[11px] text-slate-500 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-400">
-                Masuk dengan Google belum diaktifkan pada server ini.
-              </p>
-            )}
+            </div>
+
+            <button
+              type="submit"
+              disabled={submitting}
+              className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-[10px] bg-brand px-4 py-2.5 text-[13px] font-semibold text-brand-fg transition hover:bg-brand-hover disabled:opacity-60"
+            >
+              {submitting && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+              {mode === "register" ? "Buat Akun LokaPas" : "Masuk ke Akun"}
+            </button>
+          </form>
+        )}
+
+        {/* Google OAuth Section */}
+        <div className="space-y-2.5 border-t border-line pt-4">
+          <div className="text-center text-xs font-medium text-fg-muted">
+            Atau lanjutkan dengan Google
           </div>
+
+          {GOOGLE_CLIENT_ID ? (
+            <div ref={googleBtnRef} className="flex min-h-[40px] justify-center" />
+          ) : import.meta.env.DEV ? (
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={() => setShowDevGoogle((v) => !v)}
+                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-[10px] border border-line bg-surface px-4 py-2 text-[13px] font-semibold text-fg transition hover:bg-elevated"
+              >
+                <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-elevated text-xs font-extrabold text-brand">
+                  G
+                </span>
+                <span>Lanjutkan dengan Google</span>
+              </button>
+
+              {showDevGoogle && (
+                <form
+                  onSubmit={handleDevGoogleSubmit}
+                  className="space-y-2.5 rounded-[10px] border border-line bg-canvas p-3"
+                >
+                  <p className="text-xs leading-relaxed text-fg-secondary">
+                    Mode pengembangan lokal: tempel Google ID Token untuk verifikasi langsung melalui server.
+                  </p>
+                  <label
+                    htmlFor="auth-dev-google-token"
+                    className="block text-xs font-semibold text-fg-secondary"
+                  >
+                    Google ID Token
+                  </label>
+                  <input
+                    id="auth-dev-google-token"
+                    type="text"
+                    value={googleIdTokenInput}
+                    onChange={(e) => setGoogleIdTokenInput(e.target.value)}
+                    placeholder="Tempel Google ID token..."
+                    className="min-h-[40px] w-full rounded-[10px] border border-line bg-surface px-3 text-[13px] text-fg focus:border-brand focus:outline-hidden"
+                  />
+                  <button
+                    type="submit"
+                    disabled={submitting || googleIdTokenInput.trim().length < 10}
+                    className="min-h-[40px] w-full rounded-[10px] bg-brand px-3 py-1.5 text-[13px] font-semibold text-brand-fg transition hover:bg-brand-hover disabled:opacity-50"
+                  >
+                    Verifikasi Token Google
+                  </button>
+                </form>
+              )}
+            </div>
+          ) : (
+            <p className="rounded-[10px] border border-line bg-canvas px-3 py-2.5 text-center text-xs text-fg-muted">
+              Masuk dengan Google belum diaktifkan pada server ini.
+            </p>
+          )}
         </div>
       </div>
-    </div>
+    </AccessibleDialog>
   );
 }

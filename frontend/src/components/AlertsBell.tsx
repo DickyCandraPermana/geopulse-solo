@@ -122,11 +122,11 @@ export function AlertsBell({
             ? `${unreadCount} notifikasi radar belum dibaca`
             : "Notifikasi radar area"
         }
-        className="relative inline-flex h-[38px] min-w-[38px] items-center justify-center gap-1 rounded-xl bg-white px-2 text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50 hover:text-slate-900 dark:bg-slate-900 dark:text-slate-200 dark:ring-slate-800 dark:hover:bg-slate-800 transition"
+        className="relative inline-flex h-9 min-w-9 items-center justify-center gap-1.5 rounded-[10px] border border-line bg-surface px-2 text-fg-secondary transition hover:bg-elevated hover:text-fg"
       >
-        <Bell className="h-4 w-4 text-teal-600 dark:text-teal-400" aria-hidden="true" />
+        <Bell className="h-4 w-4 text-brand" aria-hidden="true" />
         {unreadCount > 0 && (
-          <span className="inline-flex min-w-[18px] items-center justify-center rounded-full bg-rose-600 px-1.5 py-0.5 text-[10px] font-bold leading-none text-white tabular-nums">
+          <span className="inline-flex min-w-[18px] items-center justify-center rounded-full bg-status-danger px-1.5 py-0.5 text-xs font-bold leading-none text-white tabular-nums dark:text-brand-fg">
             {unreadCount > 99 ? "99+" : unreadCount}
           </span>
         )}
@@ -146,14 +146,12 @@ export function AlertsBell({
                 }
               : undefined
           }
-          className="fixed z-50 flex flex-col rounded-2xl border border-slate-200 bg-white p-2 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+          className="fixed z-50 flex flex-col rounded-[14px] border border-line bg-surface p-2 text-fg shadow-xl"
         >
-          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-200/80 px-2 py-2 dark:border-slate-800">
+          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line px-2 py-2">
             <div>
-              <h3 className="text-xs font-extrabold text-slate-900 dark:text-white">
-                Notifikasi Radar
-              </h3>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+              <h3 className="text-[13px] font-bold text-fg">Notifikasi Radar</h3>
+              <p className="text-xs text-fg-muted tabular-nums">
                 {unreadCount > 0
                   ? `${unreadCount} pembaruan belum dibaca`
                   : "Semua pembaruan sudah dibaca"}
@@ -165,7 +163,7 @@ export function AlertsBell({
                 onClick={onRefresh}
                 disabled={loading}
                 aria-label="Muat ulang notifikasi radar"
-                className="inline-flex h-11 w-11 sm:h-8 sm:w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-800 disabled:opacity-50 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100 transition"
+                className="inline-flex h-11 w-11 items-center justify-center rounded-[10px] text-fg-secondary transition hover:bg-elevated hover:text-fg disabled:opacity-50 sm:h-8 sm:w-8"
               >
                 <RefreshCw
                   className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`}
@@ -176,16 +174,16 @@ export function AlertsBell({
           </div>
 
           {activeError && (
-            <div className="mt-2 flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-2 text-[11px] text-rose-800 dark:border-rose-500/30 dark:bg-rose-950/40 dark:text-rose-200">
-              <div className="flex items-center gap-1.5">
+            <div className="mt-2 flex items-center justify-between gap-2 rounded-[10px] border border-status-danger/30 bg-status-danger-soft px-3 py-2 text-xs text-status-danger">
+              <div className="flex min-w-0 items-center gap-1.5">
                 <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>{activeError}</span>
+                <span className="truncate">{activeError}</span>
               </div>
               {onRefresh && (
                 <button
                   type="button"
                   onClick={onRefresh}
-                  className="inline-flex min-h-[44px] sm:min-h-0 items-center shrink-0 font-semibold underline"
+                  className="inline-flex min-h-[44px] shrink-0 items-center font-semibold underline sm:min-h-0"
                 >
                   Coba Lagi
                 </button>
@@ -194,16 +192,16 @@ export function AlertsBell({
           )}
 
           {loading && alerts.length === 0 ? (
-            <div className="flex items-center justify-center gap-2 py-6 text-xs text-slate-500 dark:text-slate-400">
-              <Loader2 className="h-4 w-4 animate-spin text-teal-600 dark:text-teal-400" />
+            <div className="flex items-center justify-center gap-2 py-6 text-[13px] text-fg-muted">
+              <Loader2 className="h-4 w-4 animate-spin text-brand" aria-hidden="true" />
               <span>Memuat notifikasi radar...</span>
             </div>
           ) : alerts.length === 0 ? (
-            <div className="px-3 py-5 text-center text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+            <div className="px-3 py-5 text-center text-[13px] leading-relaxed text-fg-secondary">
               Belum ada notifikasi perubahan kompetitor untuk lokasi yang dipantau.
             </div>
           ) : (
-            <div className="mt-1.5 min-h-0 flex-1 space-y-1 overflow-y-auto pr-0.5">
+            <div className="mt-1 min-h-0 flex-1 divide-y divide-line overflow-y-auto">
               {alerts.map((alert) => {
                 const isUnread = alert.read_at === null;
                 const isMarking = markingId === alert.id;
@@ -213,23 +211,23 @@ export function AlertsBell({
                     type="button"
                     disabled={isMarking}
                     onClick={() => void handleSelectAlert(alert)}
-                    className={`flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition disabled:opacity-60 ${
+                    className={`flex w-full items-start gap-2.5 px-2.5 py-2.5 text-left transition disabled:opacity-60 ${
                       isUnread
-                        ? "bg-teal-50/70 hover:bg-teal-100/70 dark:bg-teal-950/35 dark:hover:bg-teal-950/60"
-                        : "hover:bg-slate-50 dark:hover:bg-slate-800/80"
+                        ? "bg-brand-soft/60 hover:bg-brand-soft"
+                        : "hover:bg-elevated"
                     }`}
                   >
                     <span className="mt-1.5 flex h-2.5 w-2.5 shrink-0 items-center justify-center">
                       {isMarking ? (
-                        <Loader2 className="h-2.5 w-2.5 animate-spin text-teal-600 dark:text-teal-400" />
+                        <Loader2 className="h-2.5 w-2.5 animate-spin text-brand" aria-hidden="true" />
                       ) : isUnread ? (
                         <span
-                          className="h-2 w-2 rounded-full bg-teal-600 dark:bg-teal-400"
+                          className="h-2 w-2 rounded-full bg-brand"
                           aria-label="Belum dibaca"
                         />
                       ) : (
                         <Check
-                          className="h-3 w-3 text-slate-400 dark:text-slate-500"
+                          className="h-3 w-3 text-fg-muted"
                           aria-label="Sudah dibaca"
                         />
                       )}
@@ -237,21 +235,21 @@ export function AlertsBell({
 
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="truncate text-xs font-bold text-slate-900 dark:text-white">
+                        <span className="truncate text-[13px] font-bold text-fg">
                           {alert.monitor_label || "Lokasi Pantauan"}
                         </span>
-                        <span className="inline-flex shrink-0 items-center gap-0.5 text-[10px] font-semibold text-teal-700 dark:text-teal-300">
-                          <MapPin className="h-2.5 w-2.5" aria-hidden="true" />
+                        <span className="inline-flex shrink-0 items-center gap-0.5 text-xs font-semibold text-brand">
+                          <MapPin className="h-3 w-3" aria-hidden="true" />
                           Peta
                         </span>
                       </div>
-                      <p className="text-[11px] leading-snug text-slate-700 dark:text-slate-300 tabular-nums">
+                      <p className="text-xs leading-snug text-fg-secondary tabular-nums">
                         {formatShareDeltaText(
                           alert.share_delta_pct,
                           alert.new_competitors_count
                         )}
                       </p>
-                      <p className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
+                      <p className="text-xs text-fg-muted tabular-nums">
                         Periode {alert.from_snapshot_id} ke {alert.to_snapshot_id}
                         {isUnread ? " (Belum dibaca)" : " (Terbaca)"}
                       </p>

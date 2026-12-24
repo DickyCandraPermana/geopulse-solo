@@ -177,9 +177,59 @@ export function buildPropertyLookupUrls(insp: InspectResponse): {
   };
 }
 
+const COMPETITOR_COUNT_FEATURES = new Set([
+  "target_count",
+  "comp_count_1km_lto",
+  "huff_comp_index_lto",
+  "supply_demand_ratio",
+]);
+
+const NEGATIVE_POLARITY_FEATURES = new Set([
+  "restricted_road_ratio",
+  "dist_campus_km",
+  ...COMPETITOR_COUNT_FEATURES,
+]);
+
+function parseNumericPair(explanation: string): [number, number] | null {
+  const match = explanation.match(/(-?\d+(?:[.,]\d+)?)\D*?→\D*?(-?\d+(?:[.,]\d+)?)/);
+  if (!match) return null;
+  const from = Number.parseFloat(match[1].replace(",", "."));
+  const to = Number.parseFloat(match[2].replace(",", "."));
+  if (Number.isNaN(from) || Number.isNaN(to)) return null;
+  return [from, to];
+}
+
 export function formatHumanDelta(item: ShapDeltaItem): string {
-  const arrowMatch = item.explanation.match(/^([^\s]+(?:\s*→\s*[^\s]+))/);
-  const transition = arrowMatch ? `${arrowMatch[1]} · ` : "";
+  const arrowMatch = item.explanation.match(
+    /^([^\s]+(?:\s+(?:km|m|%|titik|ruas|unit|jiwa|halte|gerai))?\s*→\s*[^\s]+(?:\s+(?:km|m|%|titik|ruas|unit|jiwa|halte|gerai))?)/i
+  );
+  const transition = arrowMatch ? `${arrowMatch[1].trim()} · ` : "";
+  const pair = parseNumericPair(item.explanation);
+  const reduced = pair ? pair[1] < pair[0] : null;
+
+  if (NEGATIVE_POLARITY_FEATURES.has(item.feature)) {
+    const improved = reduced !== null ? reduced : item.delta_shap >= 0;
+
+    if (item.feature === "restricted_road_ratio") {
+      return improved
+        ? `${transition}Akses dua arah lebih lega (jalan satu arah berkurang)`
+        : `${transition}Porsi jalan satu arah atau terbatas lebih tinggi`;
+    }
+    if (item.feature === "dist_campus_km") {
+      return improved
+        ? `${transition}Lebih dekat ke kampus di titik baru`
+        : `${transition}Jarak ke kampus lebih jauh di titik baru`;
+    }
+    if (COMPETITOR_COUNT_FEATURES.has(item.feature)) {
+      return improved
+        ? `${transition}Persaingan lebih rendah di titik baru`
+        : `${transition}Persaingan lebih padat dibanding titik awal`;
+    }
+    return improved
+      ? `${transition}Hambatan faktor ini lebih rendah di titik baru`
+      : `${transition}Hambatan faktor ini meningkat dibanding titik awal`;
+  }
+
   if (item.delta_shap >= 0) {
     return `${transition}Lebih mendukung keramaian di titik baru`;
   }
