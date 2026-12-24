@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { MapPin, Pencil, ShieldCheck } from "lucide-react";
 import { formatIdr, LOCATION_STATUS_META } from "../../lib/projects";
+import { formatPaybackMonths } from "../../lib/unitEconomics";
 import type {
   LocationStatus,
   ProjectLocationResponse,
@@ -155,6 +156,7 @@ export function CandidateTable({
                     <th className="px-4 py-3 text-right">Sewa / Thn</th>
                     <th className="px-4 py-3 text-right">Luas</th>
                     <th className="px-4 py-3 text-right">Rasio Perwali</th>
+                    <th className="px-4 py-3 text-right">BEP &amp; Balik Modal</th>
                     <th className="px-4 py-3 text-right">Aksi</th>
                   </tr>
                 </thead>
@@ -173,6 +175,28 @@ export function CandidateTable({
                         : loc.rent_vs_nsr_ratio >= 0.8
                         ? "text-status-warn font-semibold"
                         : "text-status-safe font-semibold";
+                    const econ = loc.unit_economics;
+                    const modScenario = econ?.scenarios.find(
+                      (s) => s.scenario === "moderat"
+                    );
+                    const bepText =
+                      econ && loc.asking_rent_idr_year && loc.asking_rent_idr_year > 0
+                        ? `${Math.ceil(econ.bep_units_per_day)} ${econ.unit_label}/hr`
+                        : "Isi sewa";
+                    const paybackText =
+                      econ && loc.asking_rent_idr_year && loc.asking_rent_idr_year > 0
+                        ? econ.feasibility_status === "berat"
+                          ? `${formatPaybackMonths(modScenario?.payback_months)} · Berat`
+                          : formatPaybackMonths(modScenario?.payback_months)
+                        : "-";
+                    const paybackTone =
+                      !econ || econ.feasibility_status === "perlu_input_sewa"
+                        ? "text-fg-muted"
+                        : econ.feasibility_status === "longgar"
+                          ? "text-status-safe"
+                          : econ.feasibility_status === "ketat"
+                            ? "text-status-warn"
+                            : "text-status-danger";
                     return (
                       <tr
                         key={loc.id}
@@ -221,6 +245,12 @@ export function CandidateTable({
                           {ratioText}
                         </td>
                         <td className="px-4 py-3.5 text-right">
+                          <div className="font-semibold text-fg">{bepText}</div>
+                          <div className={`text-xs font-medium ${paybackTone}`}>
+                            {paybackText}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3.5 text-right">
                           <button
                             type="button"
                             onClick={(e) => {
@@ -266,6 +296,11 @@ export function CandidateTable({
                         <span>
                           {formatRentShort(loc)}
                           {loc.area_sqm != null ? ` | ${loc.area_sqm} m2` : ""}
+                          {loc.unit_economics &&
+                          loc.asking_rent_idr_year &&
+                          loc.asking_rent_idr_year > 0
+                            ? ` | BEP ${Math.ceil(loc.unit_economics.bep_units_per_day)} ${loc.unit_economics.unit_label}/hr`
+                            : ""}
                         </span>
                         {loc.is_monitored ? (
                           <span className="inline-flex items-center gap-1 font-semibold text-status-safe">

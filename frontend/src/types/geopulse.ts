@@ -77,6 +77,69 @@ export interface NearbyPoi {
   updated_at: string;
 }
 
+export type PersonaKey =
+  | "mahasiswa_gen_z"
+  | "pekerja_komuter"
+  | "nongkrong_malam"
+  | "warga_permukiman";
+
+export interface PersonaScoreItem {
+  key: PersonaKey;
+  label: string;
+  age_band: string;
+  score: number;
+  reason: string;
+}
+
+export interface DemographicProfile {
+  radius_m: number;
+  total_pop_1km: number;
+  youth_15_34_1km: number;
+  adult_35_59_1km: number;
+  senior_60p_1km: number;
+  children_0_14_1km: number;
+  effective_market_share_pct: number;
+  effective_youth_15_34: number;
+  effective_adult_35_59: number;
+  effective_senior_60p: number;
+  primary_persona_key: PersonaKey;
+  primary_persona_label: string;
+  primary_persona_age_band: string;
+  primary_persona_reason: string;
+  persona_breakdown: PersonaScoreItem[];
+}
+
+export interface EconomicsScenarioResult {
+  scenario: "konservatif" | "moderat" | "optimis";
+  label: string;
+  multiplier: number;
+  daily_units: number;
+  monthly_revenue_idr: number;
+  monthly_gross_profit_idr: number;
+  monthly_net_profit_idr: number;
+  payback_months: number | null;
+  space_capacity_warning: boolean;
+}
+
+export interface UnitEconomicsSummary {
+  unit_label: string;
+  uses_default_assumptions: boolean;
+  initial_capex_idr: number;
+  monthly_opex_idr: number;
+  avg_ticket_idr: number;
+  cogs_pct: number;
+  demand_multiplier: number;
+  gross_margin_per_unit_idr: number;
+  monthly_rent_idr: number;
+  monthly_fixed_cost_idr: number;
+  total_initial_investment_idr: number;
+  bep_units_per_day: number;
+  bep_monthly_revenue_idr: number;
+  max_healthy_rent_idr_year: number;
+  feasibility_status: "perlu_input_sewa" | "longgar" | "ketat" | "berat";
+  scenarios: EconomicsScenarioResult[];
+}
+
 export interface InspectResponse {
   h3_id: string;
   category: CategoryType;
@@ -108,7 +171,14 @@ export interface InspectResponse {
   est_population: number;
   wp_pop_2025: number;
   wp_youth_15_34: number;
+  wp_adult_35_59?: number;
+  wp_senior_60p?: number;
   wp_youth_share: number;
+  wp_pop_1km?: number;
+  wp_youth_15_34_1km?: number;
+  wp_adult_35_59_1km?: number;
+  wp_senior_60p_1km?: number;
+  demographic_profile?: DemographicProfile | null;
   viirs_ntl_2025: number;
   kos_dorm_count: number;
   dist_campus_km: number;
@@ -236,6 +306,10 @@ export interface ProjectLocationResponse {
   status: LocationStatus;
   asking_rent_idr_year: number | null;
   area_sqm: number | null;
+  initial_capex_idr?: number | null;
+  monthly_opex_idr?: number | null;
+  avg_ticket_idr?: number | null;
+  cogs_pct?: number | null;
   field_notes: string;
   baseline_snapshot_id: string | null;
   opened_at: string | null;
@@ -245,6 +319,8 @@ export interface ProjectLocationResponse {
   monthly_rent_idr: number | null;
   rent_per_sqm_year: number | null;
   rent_vs_nsr_ratio: number | null;
+  unit_economics?: UnitEconomicsSummary | null;
+  demographic_profile?: DemographicProfile | null;
   created_at: string;
   updated_at: string;
 }
@@ -281,6 +357,10 @@ export interface ProjectLocationCreatePayload {
   status?: LocationStatus;
   asking_rent_idr_year?: number | null;
   area_sqm?: number | null;
+  initial_capex_idr?: number | null;
+  monthly_opex_idr?: number | null;
+  avg_ticket_idr?: number | null;
+  cogs_pct?: number | null;
   field_notes?: string;
 }
 
@@ -291,6 +371,10 @@ export interface ProjectLocationUpdatePayload {
   status?: LocationStatus;
   asking_rent_idr_year?: number | null;
   area_sqm?: number | null;
+  initial_capex_idr?: number | null;
+  monthly_opex_idr?: number | null;
+  avg_ticket_idr?: number | null;
+  cogs_pct?: number | null;
   field_notes?: string;
 }
 
