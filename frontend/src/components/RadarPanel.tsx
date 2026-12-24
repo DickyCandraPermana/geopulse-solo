@@ -57,12 +57,9 @@ const OVERRIDE_LABELS: Record<OverrideStatus, string> = {
 };
 
 const OVERRIDE_BADGE_CLASSES: Record<OverrideStatus, string> = {
-  verified:
-    "bg-teal-50 text-teal-800 ring-teal-200 dark:bg-teal-500/15 dark:text-teal-200 dark:ring-teal-500/30",
-  closed:
-    "bg-rose-50 text-rose-800 ring-rose-200 dark:bg-rose-500/15 dark:text-rose-200 dark:ring-rose-500/30",
-  misclassified:
-    "bg-amber-50 text-amber-800 ring-amber-200 dark:bg-amber-500/15 dark:text-amber-200 dark:ring-amber-500/30",
+  verified: "bg-brand-soft text-brand",
+  closed: "bg-status-danger-soft text-status-danger",
+  misclassified: "bg-status-warn-soft text-status-warn",
 };
 
 export function RadarPanel({
@@ -111,9 +108,7 @@ export function RadarPanel({
         if (!mountedRef.current || reqId !== requestSeqRef.current) return;
         setError(err instanceof Error ? err.message : String(err));
       } finally {
-        if (mountedRef.current && reqId === requestSeqRef.current) {
-          setLoading(false);
-        }
+        if (mountedRef.current && reqId === requestSeqRef.current) setLoading(false);
       }
     },
     [monitorId]
@@ -169,10 +164,7 @@ export function RadarPanel({
     setPendingOverrideIds((prev) => addPendingPoiId(prev, poi.poi_id));
     setActionError(null);
     try {
-      await upsertMonitorPoiOverride(monitorId, {
-        poi_id: poi.poi_id,
-        override_status: status,
-      });
+      await upsertMonitorPoiOverride(monitorId, { poi_id: poi.poi_id, override_status: status });
       await refreshLiveRadar();
     } catch (err) {
       if (isMonitoringAbortError(err) || !mountedRef.current) return;
@@ -197,7 +189,6 @@ export function RadarPanel({
     if (!radar) return [];
     return poiScope === "COMPETITOR" ? competitorPois : radar.current_pois;
   }, [radar, poiScope, competitorPois]);
-
   const newCompetitors = useMemo(
     () => (radar ? radar.new_pois.filter((p) => p.role === "COMPETITOR") : []),
     [radar]
@@ -213,12 +204,10 @@ export function RadarPanel({
 
   if (loading && !radar) {
     return (
-      <div className="rounded-2xl border border-slate-200 bg-stone-50/70 p-4 dark:border-slate-800 dark:bg-slate-950/70">
-        <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
-          <Loader2 className="h-4 w-4 animate-spin text-teal-600 dark:text-teal-400" />
-          <span>
-            Memuat data radar area{locationLabel ? ` untuk ${locationLabel}` : ""}...
-          </span>
+      <div className="rounded-[14px] border border-line bg-surface p-5">
+        <div className="flex items-center gap-2 text-[13px] text-fg-secondary">
+          <Loader2 className="h-4 w-4 animate-spin text-brand" aria-hidden="true" />
+          <span>Memuat data radar area{locationLabel ? ` untuk ${locationLabel}` : ""}...</span>
         </div>
       </div>
     );
@@ -226,18 +215,18 @@ export function RadarPanel({
 
   if (error && !radar) {
     return (
-      <div className="rounded-2xl border border-rose-200 bg-rose-50/80 p-4 space-y-2.5 dark:border-rose-500/30 dark:bg-rose-950/30">
-        <div className="flex items-start gap-2 text-xs text-rose-800 dark:text-rose-200">
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
+      <div className="space-y-3 rounded-[14px] border border-status-danger bg-status-danger-soft p-5">
+        <div className="flex items-start gap-2 text-[13px] text-status-danger">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
           <span>Gagal memuat radar area: {error}</span>
         </div>
         <button
           type="button"
           onClick={() => void loadRadar()}
-          className="inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1.5 rounded-xl border border-rose-300 bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50 dark:border-rose-500/40 dark:bg-slate-900 dark:text-rose-200 transition"
+          className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[10px] border border-status-danger bg-surface px-3.5 text-[13px] font-semibold text-status-danger transition hover:bg-elevated"
         >
-          <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-          Coba Lagi
+          <RefreshCw className="h-4 w-4" aria-hidden="true" />
+          <span>Coba Lagi</span>
         </button>
       </div>
     );
@@ -252,48 +241,46 @@ export function RadarPanel({
   return (
     <section
       aria-label={`Radar Area ${displayLabel}`}
-      className="rounded-2xl border border-teal-200/80 bg-stone-50/80 p-4 space-y-4 dark:border-teal-500/30 dark:bg-slate-950/80"
+      className="overflow-hidden rounded-[14px] border border-line bg-surface"
     >
-      {/* Header & Controls */}
-      <div className="flex flex-wrap items-start justify-between gap-2.5 border-b border-slate-200/90 pb-3 dark:border-slate-800">
+      {/* Header */}
+      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line px-5 py-4">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            <h5 className="text-sm font-extrabold text-slate-900 dark:text-white">
+            <h5 className="font-display text-base font-bold text-fg">
               Radar Area: {displayLabel}
             </h5>
-            <span className="rounded-full bg-teal-50 px-2.5 py-0.5 text-[11px] font-semibold text-teal-800 ring-1 ring-teal-200 dark:bg-teal-500/15 dark:text-teal-200 dark:ring-teal-500/30">
+            <span className="rounded-full bg-brand-soft px-2.5 py-0.5 text-xs font-semibold text-brand">
               {CATEGORY_UI[radar.monitor.category].label}
             </span>
           </div>
-          <p className="text-[11px] text-slate-600 dark:text-slate-400 tabular-nums">
-            Radius pantauan {radar.monitor.radius_m} m · Snapshot terbaru{" "}
-            <span className="font-semibold text-slate-800 dark:text-slate-200">
-              {radar.latest_snapshot_id}
-            </span>
+          <p className="text-xs text-fg-secondary tabular-nums">
+            Radius pantauan {radar.monitor.radius_m} m | Snapshot terbaru{" "}
+            <span className="font-mono font-medium text-fg">{radar.latest_snapshot_id}</span>
             {radar.comparison_snapshot_id
               ? ` (dibandingkan dengan ${radar.comparison_snapshot_id})`
               : ""}
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             aria-pressed={radar.monitor.alert_enabled}
             disabled={togglingAlert}
-            onClick={handleToggleAlert}
-            className={`inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold ring-1 transition disabled:opacity-60 ${
+            onClick={() => void handleToggleAlert()}
+            className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-[10px] px-3.5 text-[13px] font-semibold transition disabled:opacity-60 ${
               radar.monitor.alert_enabled
-                ? "bg-teal-50 text-teal-800 ring-teal-200 hover:bg-teal-100 dark:bg-teal-500/15 dark:text-teal-200 dark:ring-teal-500/30 dark:hover:bg-teal-500/25"
-                : "bg-white text-slate-700 ring-slate-200 hover:bg-slate-50 dark:bg-slate-900 dark:text-slate-300 dark:ring-slate-700 dark:hover:bg-slate-800"
+                ? "bg-brand-soft text-brand hover:opacity-90"
+                : "border border-line bg-surface text-fg-secondary hover:bg-elevated hover:text-fg"
             }`}
           >
             {togglingAlert ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
             ) : radar.monitor.alert_enabled ? (
-              <Bell className="h-3.5 w-3.5 text-teal-700 dark:text-teal-300" aria-hidden="true" />
+              <Bell className="h-4 w-4" aria-hidden="true" />
             ) : (
-              <BellOff className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" aria-hidden="true" />
+              <BellOff className="h-4 w-4" aria-hidden="true" />
             )}
             <span>{radar.monitor.alert_enabled ? "Pengingat Aktif" : "Pengingat Nonaktif"}</span>
           </button>
@@ -302,9 +289,9 @@ export function RadarPanel({
             <button
               type="button"
               onClick={() => onJumpToMap(radar.monitor.h3_id, radar.monitor.category)}
-              className="inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 transition"
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[10px] border border-line bg-surface px-3.5 text-[13px] font-semibold text-fg transition hover:bg-elevated"
             >
-              <Compass className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400" aria-hidden="true" />
+              <Compass className="h-4 w-4 text-brand" aria-hidden="true" />
               <span>Fokus di Peta</span>
             </button>
           )}
@@ -312,31 +299,32 @@ export function RadarPanel({
       </div>
 
       {actionError && (
-        <div className="flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-500/30 dark:bg-rose-950/40 dark:text-rose-200">
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-2 border-b border-line bg-status-danger-soft px-5 py-3 text-[13px] text-status-danger"
+        >
           <div className="flex items-center gap-2">
-            <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span>{actionError}</span>
           </div>
           <button
             type="button"
             onClick={() => setActionError(null)}
-            className="inline-flex min-h-[44px] sm:min-h-0 items-center px-1.5 text-[11px] font-semibold underline"
+            className="inline-flex min-h-[44px] shrink-0 items-center px-2 text-xs font-semibold underline"
           >
             Tutup
           </button>
         </div>
       )}
 
-      {/* Key Metrics */}
-      <div className="grid gap-2.5 sm:grid-cols-3">
-        <div className="rounded-xl border border-teal-200 bg-white p-3 dark:border-teal-500/30 dark:bg-slate-900">
-          <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-            Porsi Pasar Efektif
-          </div>
-          <div className="mt-1 text-xl font-extrabold tabular-nums text-teal-700 dark:text-teal-300">
+      {/* Flat Hairline KPI Strip */}
+      <div className="grid border-b border-line sm:grid-cols-3">
+        <div className="px-5 py-4">
+          <div className="text-xs font-medium text-fg-muted">Porsi Pasar Efektif</div>
+          <div className="mt-1 font-display text-2xl font-extrabold text-brand tabular-nums">
             {formatPct(radar.effective_market_share)}
           </div>
-          <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-400 tabular-nums">
+          <p className="mt-0.5 text-xs text-fg-secondary tabular-nums">
             {hasOverrideAdjustment
               ? `Disesuaikan dari catatan pribadimu (data mentah ${formatPct(
                   radar.baseline_market_share_current_raw
@@ -345,49 +333,41 @@ export function RadarPanel({
           </p>
         </div>
 
-        <div className="rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
-          <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-            Data Peta Mentah
-          </div>
-          <div className="mt-1 text-xl font-extrabold tabular-nums text-slate-900 dark:text-white">
+        <div className="border-t border-line px-5 py-4 sm:border-l sm:border-t-0">
+          <div className="text-xs font-medium text-fg-muted">Data Peta Mentah</div>
+          <div className="mt-1 font-display text-2xl font-extrabold text-fg tabular-nums">
             {formatPct(radar.baseline_market_share_current_raw)}
           </div>
-          <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-400 tabular-nums">
+          <p className="mt-0.5 text-xs text-fg-secondary tabular-nums">
             {radar.baseline_market_share !== null && radar.comparison_snapshot_id
-              ? `Pembanding ${radar.comparison_snapshot_id}: ${formatPct(
-                  radar.baseline_market_share
-                )}`
+              ? `Pembanding ${radar.comparison_snapshot_id}: ${formatPct(radar.baseline_market_share)}`
               : `Patokan awal: ${radar.baseline_snapshot_id ?? radar.latest_snapshot_id}`}
           </p>
         </div>
 
-        <div className="rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
-          <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-            Perubahan Porsi Pasar
-          </div>
+        <div className="border-t border-line px-5 py-4 sm:border-l sm:border-t-0">
+          <div className="text-xs font-medium text-fg-muted">Perubahan Porsi Pasar</div>
           {radar.share_delta_pct !== null ? (
             <>
               <div
-                className={`mt-1 text-xl font-extrabold tabular-nums ${
+                className={`mt-1 font-display text-2xl font-extrabold tabular-nums ${
                   radar.share_delta_pct < 0
-                    ? "text-rose-600 dark:text-rose-400"
+                    ? "text-status-danger"
                     : radar.share_delta_pct > 0
-                    ? "text-emerald-600 dark:text-emerald-400"
-                    : "text-slate-900 dark:text-white"
+                    ? "text-status-safe"
+                    : "text-fg"
                 }`}
               >
                 {formatSignedDelta(radar.share_delta_pct)}
               </div>
-              <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-400">
+              <p className="mt-0.5 text-xs text-fg-secondary">
                 {formatShareDeltaText(radar.share_delta_pct, radar.new_competitors_count)}
               </p>
             </>
           ) : (
             <>
-              <div className="mt-1 text-sm font-bold text-slate-800 dark:text-slate-200">
-                Belum Ada Pembanding
-              </div>
-              <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-400">
+              <div className="mt-1.5 text-[15px] font-bold text-fg">Belum Ada Pembanding</div>
+              <p className="mt-0.5 text-xs text-fg-secondary">
                 {formatShareDeltaText(radar.share_delta_pct, radar.new_competitors_count)}
               </p>
             </>
@@ -395,21 +375,16 @@ export function RadarPanel({
         </div>
       </div>
 
-      {/* Status Card: Empty Waiting State vs Active Snapshot Diff */}
+      {/* Snapshot Diff or Waiting State */}
       {radar.status === "waiting_next_snapshot" ? (
-        <div className="rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900">
+        <div className="border-b border-line bg-canvas px-5 py-4">
           <div className="flex items-start gap-2.5">
-            <Clock
-              className="mt-0.5 h-4 w-4 shrink-0 text-teal-600 dark:text-teal-400"
-              aria-hidden="true"
-            />
+            <Clock className="mt-0.5 h-4 w-4 shrink-0 text-brand" aria-hidden="true" />
             <div className="space-y-1">
-              <p className="text-xs font-bold text-slate-900 dark:text-white">
-                {radar.status_message}
-              </p>
-              <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+              <p className="text-[13px] font-bold text-fg">{radar.status_message}</p>
+              <p className="text-[13px] leading-relaxed text-fg-secondary">
                 Patokan awal tercatat pada snapshot{" "}
-                <span className="font-semibold text-slate-800 dark:text-slate-200">
+                <span className="font-mono font-medium text-fg">
                   {radar.baseline_snapshot_id ?? radar.latest_snapshot_id}
                 </span>
                 . Daftar kompetitor baru maupun tutup akan tampil otomatis setelah pembaruan data
@@ -419,37 +394,34 @@ export function RadarPanel({
           </div>
         </div>
       ) : (
-        <div className="grid gap-3 md:grid-cols-2">
-          <div className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-2 dark:border-slate-800 dark:bg-slate-900">
-            <div className="flex items-center justify-between gap-2">
-              <h6 className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-white">
-                <ShieldAlert className="h-3.5 w-3.5 text-rose-600 dark:text-rose-400" aria-hidden="true" />
+        <div className="grid border-b border-line md:grid-cols-2">
+          <div className="px-5 py-4">
+            <div className="mb-2.5 flex items-center justify-between gap-2">
+              <h6 className="flex items-center gap-1.5 text-[13px] font-bold text-fg">
+                <ShieldAlert className="h-4 w-4 text-status-danger" aria-hidden="true" />
                 <span>Kompetitor Baru</span>
               </h6>
-              <span className="rounded-full bg-rose-50 px-2 py-0.5 text-[11px] font-bold text-rose-700 ring-1 ring-rose-200 tabular-nums dark:bg-rose-500/15 dark:text-rose-300 dark:ring-rose-500/30">
+              <span className="rounded-full bg-status-danger-soft px-2.5 py-0.5 text-xs font-bold text-status-danger tabular-nums">
                 {radar.new_competitors_count}
               </span>
             </div>
             {newCompetitors.length === 0 ? (
-              <p className="text-xs text-slate-600 dark:text-slate-400">
+              <p className="text-[13px] text-fg-secondary">
                 Tidak ada kompetitor baru tercatat sejak pembanding {radar.comparison_snapshot_id}.
               </p>
             ) : (
-              <ul className="space-y-1.5">
+              <ul className="divide-y divide-line">
                 {newCompetitors.map((poi) => (
-                  <li
-                    key={poi.poi_id}
-                    className="flex items-center justify-between gap-2 rounded-lg border border-slate-200/80 bg-stone-50/70 px-2.5 py-1.5 text-xs dark:border-slate-800 dark:bg-slate-950/70"
-                  >
+                  <li key={poi.poi_id} className="flex items-center justify-between gap-2 py-2.5 text-[13px]">
                     <div className="min-w-0">
-                      <div className="truncate font-semibold text-slate-900 dark:text-white">
+                      <div className="truncate font-semibold text-fg">
                         {poi.name || "Kompetitor tanpa nama"}
                       </div>
-                      <div className="truncate text-[11px] text-slate-500 dark:text-slate-400">
-                        {poi.sub_category || "Usaha sejenis"} · {formatPoiSource(poi.source)}
+                      <div className="truncate text-xs text-fg-muted">
+                        {poi.sub_category || "Usaha sejenis"} | {formatPoiSource(poi.source)}
                       </div>
                     </div>
-                    <span className="shrink-0 font-mono text-[11px] tabular-nums text-slate-600 dark:text-slate-300">
+                    <span className="shrink-0 font-mono text-xs text-fg-secondary tabular-nums">
                       {Math.round(poi.distance_m)} m
                     </span>
                   </li>
@@ -458,39 +430,33 @@ export function RadarPanel({
             )}
           </div>
 
-          <div className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-2 dark:border-slate-800 dark:bg-slate-900">
-            <div className="flex items-center justify-between gap-2">
-              <h6 className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-white">
-                <CheckCircle2
-                  className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400"
-                  aria-hidden="true"
-                />
+          <div className="border-t border-line px-5 py-4 md:border-l md:border-t-0">
+            <div className="mb-2.5 flex items-center justify-between gap-2">
+              <h6 className="flex items-center gap-1.5 text-[13px] font-bold text-fg">
+                <CheckCircle2 className="h-4 w-4 text-status-safe" aria-hidden="true" />
                 <span>Kompetitor Tutup / Hilang</span>
               </h6>
-              <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-700 ring-1 ring-emerald-200 tabular-nums dark:bg-emerald-500/15 dark:text-emerald-300 dark:ring-emerald-500/30">
+              <span className="rounded-full bg-status-safe-soft px-2.5 py-0.5 text-xs font-bold text-status-safe tabular-nums">
                 {radar.lost_competitors_count}
               </span>
             </div>
             {closedCompetitors.length === 0 ? (
-              <p className="text-xs text-slate-600 dark:text-slate-400">
+              <p className="text-[13px] text-fg-secondary">
                 Tidak ada kompetitor yang hilang pada pembaruan kali ini.
               </p>
             ) : (
-              <ul className="space-y-1.5">
+              <ul className="divide-y divide-line">
                 {closedCompetitors.map((poi) => (
-                  <li
-                    key={poi.poi_id}
-                    className="flex items-center justify-between gap-2 rounded-lg border border-slate-200/80 bg-stone-50/70 px-2.5 py-1.5 text-xs dark:border-slate-800 dark:bg-slate-950/70"
-                  >
+                  <li key={poi.poi_id} className="flex items-center justify-between gap-2 py-2.5 text-[13px]">
                     <div className="min-w-0">
-                      <div className="truncate font-semibold text-slate-900 dark:text-white">
+                      <div className="truncate font-semibold text-fg">
                         {poi.name || "Kompetitor tanpa nama"}
                       </div>
-                      <div className="truncate text-[11px] text-slate-500 dark:text-slate-400">
-                        {poi.sub_category || "Usaha sejenis"} · {formatPoiSource(poi.source)}
+                      <div className="truncate text-xs text-fg-muted">
+                        {poi.sub_category || "Usaha sejenis"} | {formatPoiSource(poi.source)}
                       </div>
                     </div>
-                    <span className="shrink-0 font-mono text-[11px] tabular-nums text-slate-600 dark:text-slate-300">
+                    <span className="shrink-0 font-mono text-xs text-fg-secondary tabular-nums">
                       {Math.round(poi.distance_m)} m
                     </span>
                   </li>
@@ -501,29 +467,29 @@ export function RadarPanel({
         </div>
       )}
 
-      {/* Current Nearby Competitors & Private Override Controls */}
-      <div className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-3 dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+      {/* Nearby Competitors & Private Override Controls */}
+      <div className="border-b border-line px-5 py-4">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2.5">
           <div>
-            <h6 className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-white">
-              <Store className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400" aria-hidden="true" />
-              <span>Kompetitor di Sekitar ({competitorPois.length})</span>
+            <h6 className="flex items-center gap-1.5 text-[13px] font-bold text-fg">
+              <Store className="h-4 w-4 text-brand" aria-hidden="true" />
+              <span className="tabular-nums">Kompetitor di Sekitar ({competitorPois.length})</span>
             </h6>
-            <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-400">
+            <p className="mt-0.5 text-xs text-fg-secondary">
               Penandaan bersifat pribadi untuk akunmu dan langsung memperbarui porsi pasar efektif.
             </p>
           </div>
 
           {demandPois.length > 0 && (
-            <div className="flex items-center gap-1 rounded-xl bg-slate-100 p-1 dark:bg-slate-800">
+            <div className="flex items-center gap-1 rounded-[10px] bg-elevated p-1">
               <button
                 type="button"
                 aria-pressed={poiScope === "COMPETITOR"}
                 onClick={() => setPoiScope("COMPETITOR")}
-                className={`min-h-[44px] sm:min-h-[30px] rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
+                className={`min-h-[44px] rounded-[8px] px-3 text-xs font-semibold tabular-nums transition ${
                   poiScope === "COMPETITOR"
-                    ? "bg-teal-700 text-white"
-                    : "text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
+                    ? "bg-brand text-brand-fg"
+                    : "text-fg-secondary hover:text-fg"
                 }`}
               >
                 Saingan ({competitorPois.length})
@@ -532,10 +498,10 @@ export function RadarPanel({
                 type="button"
                 aria-pressed={poiScope === "ALL"}
                 onClick={() => setPoiScope("ALL")}
-                className={`min-h-[44px] sm:min-h-[30px] rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
+                className={`min-h-[44px] rounded-[8px] px-3 text-xs font-semibold tabular-nums transition ${
                   poiScope === "ALL"
-                    ? "bg-teal-700 text-white"
-                    : "text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
+                    ? "bg-brand text-brand-fg"
+                    : "text-fg-secondary hover:text-fg"
                 }`}
               >
                 Semua ({radar.current_pois.length})
@@ -545,38 +511,35 @@ export function RadarPanel({
         </div>
 
         {visiblePois.length === 0 ? (
-          <p className="text-xs text-slate-600 dark:text-slate-400">
-            Belum ada kompetitor tercatat dalam radius {radar.monitor.radius_m} m pada snapshot
-            ini.
+          <p className="text-[13px] text-fg-secondary">
+            Belum ada kompetitor tercatat dalam radius {radar.monitor.radius_m} m pada snapshot ini.
           </p>
         ) : (
-          <div className="max-h-80 space-y-2 overflow-y-auto pr-1">
+          <ul className="max-h-96 divide-y divide-line overflow-y-auto">
             {visiblePois.map((poi) => {
               const isBusy = Boolean(pendingOverrideIds[poi.poi_id]);
               const isCompetitor = poi.role === "COMPETITOR";
               return (
-                <div
+                <li
                   key={poi.poi_id}
-                  className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-slate-200/80 bg-stone-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/70"
+                  className="flex flex-wrap items-center justify-between gap-3 py-3"
                 >
                   <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="truncate text-xs font-bold text-slate-900 dark:text-white">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="truncate text-[13px] font-bold text-fg">
                         {poi.name || (isCompetitor ? "Kompetitor tanpa nama" : "Titik ramai")}
                       </span>
                       {poi.override_status && (
                         <span
-                          className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-bold ring-1 ${
-                            OVERRIDE_BADGE_CLASSES[poi.override_status]
-                          }`}
+                          className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ${OVERRIDE_BADGE_CLASSES[poi.override_status]}`}
                         >
                           {OVERRIDE_LABELS[poi.override_status]}
                         </span>
                       )}
                     </div>
-                    <div className="text-[11px] text-slate-600 dark:text-slate-400 tabular-nums">
-                      {isCompetitor ? "Kompetitor" : "Pendukung ramai"} ·{" "}
-                      {poi.sub_category || "Usaha sejenis"} · {Math.round(poi.distance_m)} m ·{" "}
+                    <div className="text-xs text-fg-muted tabular-nums">
+                      {isCompetitor ? "Kompetitor" : "Pendukung ramai"} |{" "}
+                      {poi.sub_category || "Usaha sejenis"} | {Math.round(poi.distance_m)} m |{" "}
                       {formatPoiSource(poi.source)}
                     </div>
                   </div>
@@ -588,10 +551,10 @@ export function RadarPanel({
                         disabled={isBusy}
                         aria-pressed={poi.override_status === "verified"}
                         onClick={() => void handleOverride(poi, "verified")}
-                        className={`inline-flex min-h-[44px] sm:min-h-[34px] items-center rounded-lg px-2.5 py-1 text-[11px] font-semibold transition disabled:opacity-60 ${
+                        className={`inline-flex min-h-[44px] items-center rounded-[10px] px-3 text-xs font-semibold transition disabled:opacity-60 ${
                           poi.override_status === "verified"
-                            ? "bg-teal-700 text-white"
-                            : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                            ? "bg-brand text-brand-fg"
+                            : "border border-line bg-surface text-fg hover:bg-elevated"
                         }`}
                       >
                         Aktif
@@ -601,10 +564,10 @@ export function RadarPanel({
                         disabled={isBusy}
                         aria-pressed={poi.override_status === "closed"}
                         onClick={() => void handleOverride(poi, "closed")}
-                        className={`inline-flex min-h-[44px] sm:min-h-[34px] items-center rounded-lg px-2.5 py-1 text-[11px] font-semibold transition disabled:opacity-60 ${
+                        className={`inline-flex min-h-[44px] items-center rounded-[10px] px-3 text-xs font-semibold transition disabled:opacity-60 ${
                           poi.override_status === "closed"
-                            ? "bg-rose-600 text-white"
-                            : "border border-slate-200 bg-white text-slate-700 hover:bg-rose-50 hover:text-rose-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-rose-950/40 dark:hover:text-rose-300"
+                            ? "bg-status-danger-soft text-status-danger ring-1 ring-status-danger"
+                            : "border border-line bg-surface text-fg hover:bg-status-danger-soft hover:text-status-danger"
                         }`}
                       >
                         Sudah Tutup
@@ -614,56 +577,56 @@ export function RadarPanel({
                         disabled={isBusy}
                         aria-pressed={poi.override_status === "misclassified"}
                         onClick={() => void handleOverride(poi, "misclassified")}
-                        className={`inline-flex min-h-[44px] sm:min-h-[34px] items-center rounded-lg px-2.5 py-1 text-[11px] font-semibold transition disabled:opacity-60 ${
+                        className={`inline-flex min-h-[44px] items-center rounded-[10px] px-3 text-xs font-semibold transition disabled:opacity-60 ${
                           poi.override_status === "misclassified"
-                            ? "bg-amber-700 text-white"
-                            : "border border-slate-200 bg-white text-slate-700 hover:bg-amber-50 hover:text-amber-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-amber-950/40 dark:hover:text-amber-200"
+                            ? "bg-status-warn-soft text-status-warn ring-1 ring-status-warn"
+                            : "border border-line bg-surface text-fg hover:bg-status-warn-soft hover:text-status-warn"
                         }`}
                       >
                         Bukan Kompetitor
                       </button>
                     </div>
                   )}
-                </div>
+                </li>
               );
             })}
-          </div>
+          </ul>
         )}
       </div>
 
       {/* Snapshot History */}
-      <div className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-2.5 dark:border-slate-800 dark:bg-slate-900">
-        <h6 className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-white">
-          <History className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400" aria-hidden="true" />
-          <span>Riwayat Kondisi Area ({orderedHistory.length} snapshot)</span>
+      <div className="px-5 py-4">
+        <h6 className="mb-2.5 flex items-center gap-1.5 text-[13px] font-bold text-fg">
+          <History className="h-4 w-4 text-brand" aria-hidden="true" />
+          <span className="tabular-nums">Riwayat Kondisi Area ({orderedHistory.length} snapshot)</span>
         </h6>
 
         {orderedHistory.length === 0 ? (
-          <p className="text-xs text-slate-600 dark:text-slate-400">
+          <p className="text-[13px] text-fg-secondary">
             Belum ada riwayat metrik snapshot untuk area ini.
           </p>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs tabular-nums">
+            <table className="w-full border-collapse text-left text-[13px] tabular-nums">
               <thead>
-                <tr className="border-b border-slate-200 text-[11px] text-slate-500 dark:border-slate-800 dark:text-slate-400">
-                  <th className="py-1.5 pr-3 font-semibold">Snapshot</th>
-                  <th className="py-1.5 pr-3 font-semibold">Skor Lokasi</th>
-                  <th className="py-1.5 pr-3 font-semibold">Tingkat Saingan</th>
-                  <th className="py-1.5 pr-3 font-semibold">Porsi Pasar</th>
-                  <th className="py-1.5 font-semibold">Saingan 1 km</th>
+                <tr className="border-b border-line text-xs font-semibold text-fg-muted">
+                  <th className="py-2 pr-3">Snapshot</th>
+                  <th className="py-2 pr-3">Skor Lokasi</th>
+                  <th className="py-2 pr-3">Tingkat Saingan</th>
+                  <th className="py-2 pr-3">Porsi Pasar</th>
+                  <th className="py-2 text-right">Saingan 1 km</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+              <tbody className="divide-y divide-line">
                 {orderedHistory.map((item) => (
-                  <tr key={item.snapshot_id} className="text-slate-700 dark:text-slate-300">
-                    <td className="py-1.5 pr-3 font-mono text-[11px] font-semibold text-slate-900 dark:text-white">
+                  <tr key={item.snapshot_id} className="text-fg-secondary">
+                    <td className="py-2.5 pr-3 font-mono text-xs font-medium text-fg">
                       {item.snapshot_id}
                     </td>
-                    <td className="py-1.5 pr-3">{item.net_feasibility.toFixed(0)}/100</td>
-                    <td className="py-1.5 pr-3">{formatPct(item.cannibalization_risk, 0)}</td>
-                    <td className="py-1.5 pr-3">{formatPct(item.post_entry_market_share)}</td>
-                    <td className="py-1.5">{item.comp_count_1km_lto} titik</td>
+                    <td className="py-2.5 pr-3 text-fg">{item.net_feasibility.toFixed(0)}/100</td>
+                    <td className="py-2.5 pr-3">{formatPct(item.cannibalization_risk, 0)}</td>
+                    <td className="py-2.5 pr-3">{formatPct(item.post_entry_market_share)}</td>
+                    <td className="py-2.5 text-right">{item.comp_count_1km_lto} titik</td>
                   </tr>
                 ))}
               </tbody>

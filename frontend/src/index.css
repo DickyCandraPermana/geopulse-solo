@@ -3,6 +3,97 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* ==========================================================================
+   Opsi A: "Solo Ledger" Design Tokens
+   Warm editorial ledger for Kota Solo F&B business location intelligence.
+   ========================================================================== */
+:root {
+  --surface-canvas: #f7f6f2;
+  --surface-panel: #ffffff;
+  --surface-elevated: #efece6;
+  --line-subtle: #dcd9d0;
+  --fg-primary: #141a18;
+  --fg-secondary: #4a5552;
+  --fg-muted: #596662;
+  --brand: #0b5d56;
+  --brand-hover: #084742;
+  --brand-fg: #ffffff;
+  --brand-soft: #e6f4f2;
+  --accent: #b45309;
+  --accent-fg: #ffffff;
+  --status-safe: #047857;
+  --status-safe-soft: #ecfdf5;
+  --status-warn: #92400e;
+  --status-warn-soft: #fffbeb;
+  --status-danger: #be123c;
+  --status-danger-soft: #fff1f2;
+  --ease-out-ui: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+
+  /* Map surface tints for schematic previews */
+  --map-bg: #eae6dc;
+  --map-river: #bfd6d2;
+  --map-road-major: #ffffff;
+  --map-road-minor: #f4f2ec;
+  --map-label: #3b4643;
+  --map-hex-stroke: #ffffff;
+}
+
+.dark {
+  --surface-canvas: #0c1312;
+  --surface-panel: #131d1b;
+  --surface-elevated: #1a2724;
+  --line-subtle: #253330;
+  --fg-primary: #f0f4f2;
+  --fg-secondary: #a3b5af;
+  --fg-muted: #899e97;
+  --brand: #2dd4bf;
+  --brand-hover: #5eead4;
+  --brand-fg: #06201d;
+  --brand-soft: rgba(45, 212, 191, 0.14);
+  --accent: #f59e0b;
+  --accent-fg: #1f1303;
+  --status-safe: #34d399;
+  --status-safe-soft: rgba(52, 211, 153, 0.14);
+  --status-warn: #fbbf24;
+  --status-warn-soft: rgba(251, 191, 36, 0.14);
+  --status-danger: #fb7185;
+  --status-danger-soft: rgba(251, 113, 133, 0.14);
+
+  --map-bg: #0a100f;
+  --map-river: #122926;
+  --map-road-major: #263834;
+  --map-road-minor: #172421;
+  --map-label: #96aba4;
+  --map-hex-stroke: #0c1312;
+}
+
+@theme inline {
+  --color-canvas: var(--surface-canvas);
+  --color-surface: var(--surface-panel);
+  --color-elevated: var(--surface-elevated);
+  --color-line: var(--line-subtle);
+  --color-fg: var(--fg-primary);
+  --color-fg-secondary: var(--fg-secondary);
+  --color-fg-muted: var(--fg-muted);
+  --color-brand: var(--brand);
+  --color-brand-hover: var(--brand-hover);
+  --color-brand-fg: var(--brand-fg);
+  --color-brand-soft: var(--brand-soft);
+  --color-accent: var(--accent);
+  --color-accent-fg: var(--accent-fg);
+  --color-status-safe: var(--status-safe);
+  --color-status-safe-soft: var(--status-safe-soft);
+  --color-status-warn: var(--status-warn);
+  --color-status-warn-soft: var(--status-warn-soft);
+  --color-status-danger: var(--status-danger);
+  --color-status-danger-soft: var(--status-danger-soft);
+
+  --font-display: "Bricolage Grotesque", "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+}
+
 @layer base {
   html,
   body,
@@ -11,7 +102,9 @@
     width: 100%;
     margin: 0;
     padding: 0;
-    font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+    font-family: var(--font-sans);
+    background-color: var(--surface-canvas);
+    color: var(--fg-primary);
   }
 
   button:not(:disabled),
@@ -25,13 +118,22 @@
     cursor: not-allowed;
   }
 
-  :where(button, a[href], input, select, summary, [tabindex]):focus-visible {
-    outline: 2px solid #0f766e;
+  :where(button, a[href], input, select, textarea, summary, [tabindex]):focus-visible {
+    outline: 2px solid var(--brand);
     outline-offset: 2px;
   }
+}
 
-  .dark :where(button, a[href], input, select, summary, [tabindex]):focus-visible {
-    outline-color: #14b8a6;
+/* Pointer-safe hover helpers for touch devices */
+@media (hover: hover) and (pointer: fine) {
+  .hover-brand-bg:hover {
+    background-color: var(--brand-hover);
+  }
+  .hover-elevated:hover {
+    background-color: var(--surface-elevated);
+  }
+  .hover-brand-text:hover {
+    color: var(--brand);
   }
 }
 
@@ -60,16 +162,16 @@
   height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: #f5f5f4;
+  background: var(--surface-canvas);
 }
 ::-webkit-scrollbar-thumb {
-  background: #cbd5e1;
+  background: var(--line-subtle);
   border-radius: 9999px;
 }
-
-.dark ::-webkit-scrollbar-track {
-  background: #0f172a;
+::-webkit-scrollbar-thumb:hover {
+  background: var(--fg-muted);
 }
-.dark ::-webkit-scrollbar-thumb {
-  background: #334155;
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
 }

@@ -1,26 +1,27 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Check,
+  AlertCircle,
   ChevronDown,
   ChevronUp,
   Coffee,
-  Compass,
-  Info,
-  MapPin,
   Moon,
-  Search,
+  RefreshCw,
   Shirt,
   Store,
   Sun,
-  TrendingUp,
 } from "lucide-react";
 import { BRAND, CATEGORY_UI } from "../config/brand";
+import {
+  ENABLED_CATEGORIES,
+  isSingleCategoryMode,
+} from "../config/categories";
 import { fetchHexgrid, searchLocations } from "../lib/api";
 import type {
   CategoryMetrics,
   CategoryType,
   HexCellSummary,
   SearchResultItem,
+  UserResponse,
 } from "../types/geopulse";
 
 interface Props {
@@ -29,6 +30,10 @@ interface Props {
   categories: CategoryMetrics[];
   onOpenWorkspace: (opts?: { category?: CategoryType; h3Id?: string }) => void;
   onOpenDataModal: () => void;
+  user?: UserResponse | null;
+  projectCount?: number;
+  onOpenProjects?: () => void;
+  onOpenAuth?: () => void;
 }
 
 const CATEGORY_ICONS: Record<CategoryType, typeof Coffee> = {
@@ -37,28 +42,74 @@ const CATEGORY_ICONS: Record<CategoryType, typeof Coffee> = {
   minimarket: Store,
 };
 
+type CorridorKey = "slamet" | "uns" | "manahan";
+
+const CORRIDOR_META: Record<
+  CorridorKey,
+  {
+    label: string;
+    title: string;
+    keywords: string[];
+    desc: string;
+  }
+> = {
+  slamet: {
+    label: "Slamet Riyadi",
+    title: "Koridor Slamet Riyadi & Keprabon",
+    keywords: ["keprabon", "slamet", "timuran", "kepatihan", "sriwedari", "purwosari"],
+    desc: "Poros komersial utama Kota Surakarta dengan keramaian tinggi, namun sebagian blok sudah padat saingan. Geser tipis ke jalan penghubung sering memberi porsi pasar lebih lega.",
+  },
+  uns: {
+    label: "UNS Kentingan",
+    title: "Kawasan Kampus UNS Kentingan",
+    keywords: ["kentingan", "jebres", "pucangsawit", "mojosongo", "ngoresan"],
+    desc: "Basis mahasiswa dan kos aktif sepanjang hari. Perhatikan sebaran saingan di radius 1 km agar tidak berebut pasar pada satu ruas gerbang yang sama.",
+  },
+  manahan: {
+    label: "Manahan",
+    title: "Kawasan Manahan & Banjarsari",
+    keywords: ["manahan", "banjarsari", "mangkubumen", "gilingan", "sumber"],
+    desc: "Kawasan hunian menengah atas, olahraga, dan akses arteri lebar. Cocok untuk menguji keseimbangan antara biaya sewa koridor dan potensi pembeli tetap.",
+  },
+};
+
 const FAQ_ITEMS: { q: string; a: string }[] = [
   {
-    q: "Apakah LokaPas gratis dan perlu membuat akun?",
-    a: "Gratis dan langsung bisa dipakai tanpa akun. Kamu bisa memilih jenis usaha, mencari patokan di Solo, membandingkan kandidat ruko, lalu menyalin ringkasannya ke WhatsApp.",
+    q: "Apa yang gratis tanpa akun dan apa yang butuh masuk akun?",
+    a: "Menjelajahi peta 469 area Solo, mengecek skor lokasi, mencari saran geser di bawah 1 km, membandingkan maksimal 3 titik di browser, serta menyalin ringkasan WhatsApp gratis tanpa akun. Jika ingin menyimpan lebih dari 3 ruko, mencatat harga sewa, dan memantau kompetitor baru melalui Radar Cabang, kamu perlu masuk akun.",
   },
   {
-    q: "Dari mana data bangunan, jalan, dan tempat usaha Solo berasal?",
-    a: "Seluruh peta memadukan data terbuka Overture Maps (rilis November 2026), Foursquare Open Source Places (rilis November 2026, Apache 2.0), OpenStreetMap Overpass, dan Geoportal WFS Pemkot Surakarta. Gabungan itu memuat 349.006 tapak bangunan, 15.875 tempat usaha serta fasilitas umum di area inti, dan batas resmi Kota Surakarta seluas 46,5 km².",
+    q: "Dari mana sumber data bangunan, jalan, dan tempat usaha Solo?",
+    a: "Seluruh peta memadukan data terbuka Overture Maps, Foursquare Open Source Places, OpenStreetMap Overpass, Kontur H3, dan Geoportal WFS Pemkot Surakarta (pola ruang RDTR, halte BST, dan kelas koridor Perwali Surakarta No. 24/2024).",
   },
   {
-    q: "Apakah skor tinggi berarti usaha saya pasti langsung ramai?",
-    a: "Skor lokasi dihitung dari kondisi sekitar seperti jumlah rumah, kos, sekolah, dan usaha lain, lalu dibandingkan dengan jumlah saingan di radius 1 km. Hasil ini dipakai sebagai saringan awal sebelum kamu mengecek fisik ruko, parkir, dan harga sewanya.",
+    q: "Apakah skor tinggi menjamin omzet ramai?",
+    a: "Skor lokasi merangkum kondisi lingkungan sekitar seperti hunian, sekolah, keramaian usaha lain, dan kepadatan saingan radius 1 km. Gunakan sebagai saringan awal sebelum kamu mengecek kondisi fisik ruko, parkir, dan harga sewanya secara langsung.",
   },
   {
-    q: "Bagaimana cara membandingkan 2 atau 3 calon ruko sekaligus?",
-    a: "Klik area incaran di peta, lalu tekan tombol Bandingkan. Daftar kandidat tersimpan di browser hingga 3 lokasi dan bisa dibuka berdampingan dari tombol Bandingkan di bagian bawah peta.",
+    q: "Seberapa akurat proyeksi 3 sampai 12 bulan ke depan?",
+    a: "Proyeksi masa depan hanya ditampilkan ketika rekaman historis area memiliki cukup periode dan lulus uji validasi dibandingkan patokan tetap. Bila data historis masih sedikit, LokaPas akan menyatakannya secara terbuka tanpa mengarang angka proyeksi.",
   },
   {
-    q: "Kenapa cakupannya baru tersedia untuk Kota Solo?",
-    a: "Untuk tahap awal, data dikhususkan bagi 469 area di dalam batas resmi Kota Surakarta agar hitungannya sesuai dengan pola kota Solo dan tidak tercampur wilayah kabupaten sekitar.",
+    q: "Kenapa baru tersedia untuk Kota Surakarta?",
+    a: "Tahap ini difokuskan pada 469 sel heksagon H3 di dalam batas resmi Kota Surakarta seluas 46,5 km² agar pemodelan kepadatan, regulasi RDTR, dan rekomendasi geser tetap presisi tanpa tercampur wilayah kabupaten sekitar.",
   },
 ];
+
+function hexPoints(cx: number, cy: number, r: number): string {
+  const pts: string[] = [];
+  for (let i = 0; i < 6; i += 1) {
+    const angle = (Math.PI / 180) * (60 * i - 30);
+    pts.push(`${(cx + r * Math.cos(angle)).toFixed(1)},${(cy + r * Math.sin(angle)).toFixed(1)}`);
+  }
+  return pts.join(" ");
+}
+
+function getRiskColor(risk: number): string {
+  if (risk < 35) return "var(--status-safe)";
+  if (risk < 65) return "var(--accent)";
+  return "var(--status-danger)";
+}
 
 export function LandingPage({
   theme,
@@ -66,9 +117,13 @@ export function LandingPage({
   categories,
   onOpenWorkspace,
   onOpenDataModal,
+  user,
+  projectCount = 0,
+  onOpenProjects,
+  onOpenAuth,
 }: Props) {
-  const [heroCategory, setHeroCategory] = useState<CategoryType>("coffee_shop");
-  const [showcaseCategory, setShowcaseCategory] = useState<CategoryType>("coffee_shop");
+  const [heroCategory, setHeroCategory] = useState<CategoryType>(ENABLED_CATEGORIES[0]);
+  const [activeCorridor, setActiveCorridor] = useState<CorridorKey>("slamet");
 
   const [query, setQuery] = useState("");
   const [searchResults, setSearchResults] = useState<SearchResultItem[]>([]);
@@ -76,16 +131,27 @@ export function LandingPage({
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const searchWrapRef = useRef<HTMLDivElement | null>(null);
 
-  const [previewCells, setPreviewCells] = useState<HexCellSummary[]>([]);
-  const [loadingPreview, setLoadingPreview] = useState(true);
-  const [previewError, setPreviewError] = useState<string | null>(null);
-
-  const [showcaseCells, setShowcaseCells] = useState<HexCellSummary[]>([]);
-  const [loadingShowcase, setLoadingShowcase] = useState(true);
+  const [cells, setCells] = useState<HexCellSummary[]>([]);
+  const [loadingCells, setLoadingCells] = useState(true);
+  const [cellsError, setCellsError] = useState<string | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
 
   const [openFaq, setOpenFaq] = useState<number | null>(0);
 
-  // Close search dropdown on outside click or Escape
+  const categoryList: CategoryType[] =
+    categories.length > 0
+      ? categories.map((c) => c.category)
+      : ENABLED_CATEGORIES;
+  const categoryKey = categoryList.join(",");
+  const singleCategoryMode = isSingleCategoryMode(categoryList);
+
+  useEffect(() => {
+    const allowed = categoryKey.split(",") as CategoryType[];
+    const fallback = allowed[0];
+    if (!fallback) return;
+    setHeroCategory((prev) => (allowed.includes(prev) ? prev : fallback));
+  }, [categoryKey]);
+
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
       if (searchWrapRef.current && !searchWrapRef.current.contains(e.target as Node)) {
@@ -103,7 +169,6 @@ export function LandingPage({
     };
   }, []);
 
-  // Debounced search against Solo zones & POIs
   useEffect(() => {
     const ctrl = new AbortController();
     const timer = window.setTimeout(() => {
@@ -119,55 +184,91 @@ export function LandingPage({
     };
   }, [query]);
 
-  // Live Solo comparison preview for Hero card
   useEffect(() => {
     const ctrl = new AbortController();
-    setLoadingPreview(true);
-    setPreviewError(null);
+    setLoadingCells(true);
+    setCellsError(null);
     fetchHexgrid(heroCategory, "all", ctrl.signal)
-      .then((res) => setPreviewCells(res.cells))
+      .then((res) => {
+        if (!ctrl.signal.aborted) setCells(res.cells);
+      })
       .catch((err) => {
         if (!(err instanceof DOMException && err.name === "AbortError")) {
-          setPreviewError("Data contoh Solo belum termuat.");
+          setCellsError("Data peta Solo belum berhasil dimuat dari server.");
         }
       })
       .finally(() => {
-        if (!ctrl.signal.aborted) setLoadingPreview(false);
+        if (!ctrl.signal.aborted) setLoadingCells(false);
       });
     return () => ctrl.abort();
-  }, [heroCategory]);
+  }, [heroCategory, reloadTick]);
 
-  // Live Solo case showcase for Section 3
-  useEffect(() => {
-    const ctrl = new AbortController();
-    setLoadingShowcase(true);
-    fetchHexgrid(showcaseCategory, "all", ctrl.signal)
-      .then((res) => setShowcaseCells(res.cells))
-      .catch(() => {
-        /* fallback handled in UI */
-      })
-      .finally(() => {
-        if (!ctrl.signal.aborted) setLoadingShowcase(false);
-      });
-    return () => ctrl.abort();
-  }, [showcaseCategory]);
+  const handleRetryCells = useCallback(() => {
+    setReloadTick((t) => t + 1);
+  }, []);
 
-  const pickContrastPair = (list: HexCellSummary[]) => {
-    if (list.length === 0) return { crowded: null, best: null };
-    const crowded = [...list].sort((a, b) => b.cannibalization_risk - a.cannibalization_risk)[0];
-    const safePool = list.filter((c) => c.cannibalization_risk < 45);
-    const best = [...(safePool.length > 0 ? safePool : list)].sort(
+  const heroPair = useMemo(() => {
+    if (cells.length === 0) return { crowded: null, best: null };
+    const crowded = [...cells].sort((a, b) => b.cannibalization_risk - a.cannibalization_risk)[0];
+    const safePool = cells.filter((c) => c.cannibalization_risk < 45);
+    const best = [...(safePool.length > 0 ? safePool : cells)].sort(
       (a, b) => b.net_feasibility - a.net_feasibility
     )[0];
     return { crowded, best };
-  };
+  }, [cells]);
 
-  const heroPair = pickContrastPair(previewCells);
-  const showcasePair = pickContrastPair(showcaseCells);
-  const categoryList: CategoryType[] =
-    categories.length > 0
-      ? categories.map((c) => c.category)
-      : ["coffee_shop", "laundry", "minimarket"];
+  const projectedCells = useMemo(() => {
+    if (cells.length === 0) return [];
+    const lats = cells.map((c) => c.lat);
+    const lons = cells.map((c) => c.lon);
+    const minLat = Math.min(...lats);
+    const maxLat = Math.max(...lats);
+    const minLon = Math.min(...lons);
+    const maxLon = Math.max(...lons);
+    const spanLon = Math.max(maxLon - minLon, 0.001);
+    const spanLat = Math.max(maxLat - minLat, 0.001);
+
+    const padX = 52;
+    const padY = 44;
+    const width = 560 - padX * 2;
+    const height = 440 - padY * 2;
+
+    return cells.map((cell) => ({
+      cell,
+      x: padX + ((cell.lon - minLon) / spanLon) * width,
+      y: padY + ((maxLat - cell.lat) / spanLat) * height,
+    }));
+  }, [cells]);
+
+  const heroPinCoords = useMemo(() => {
+    if (!heroPair.crowded || !heroPair.best) return null;
+    const p1 = projectedCells.find((p) => p.cell.h3_id === heroPair.crowded?.h3_id);
+    const p2 = projectedCells.find((p) => p.cell.h3_id === heroPair.best?.h3_id);
+    if (!p1 || !p2) return null;
+    return { p1, p2 };
+  }, [projectedCells, heroPair]);
+
+  const corridorData = useMemo(() => {
+    const meta = CORRIDOR_META[activeCorridor];
+    if (cells.length === 0) return null;
+
+    const matching = cells.filter((c) => {
+      const hay = `${c.kelurahan_name} ${c.zone_name}`.toLowerCase();
+      return meta.keywords.some((kw) => hay.includes(kw));
+    });
+    const pool = matching.length > 0 ? matching : cells;
+    const sortedBest = [...pool].sort((a, b) => b.net_feasibility - a.net_feasibility);
+    const sortedDense = [...pool].sort((a, b) => b.cannibalization_risk - a.cannibalization_risk);
+    const primary = sortedBest[0];
+    const contrast =
+      sortedDense.find((c) => c.h3_id !== primary.h3_id) ?? sortedDense[0];
+
+    return { meta, primary, contrast, sampleCount: pool.length };
+  }, [cells, activeCorridor]);
+
+  const activeCategoryLabel = CATEGORY_UI[heroCategory].label;
+  const activeMetric = categories.find((c) => c.category === heroCategory);
+  const totalAreas = activeMetric?.n_cells ?? (cells.length > 0 ? cells.length : 469);
 
   const handleInstantSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -179,527 +280,896 @@ export function LandingPage({
   };
 
   return (
-    <div className="min-h-screen bg-stone-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
-      {/* Minimal Top Navbar */}
-      <header className="sticky top-0 z-30 border-b border-slate-200/90 bg-white/95 backdrop-blur-sm dark:border-slate-800 dark:bg-slate-950/95">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3 sm:px-6">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-teal-600 text-white shadow-xs">
-              <MapPin className="h-4 w-4" aria-hidden="true" />
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="text-base font-extrabold tracking-tight text-slate-900 dark:text-white">
-                {BRAND.name}
-              </span>
-              <span className="rounded-full bg-teal-50 px-2 py-0.5 text-[11px] font-semibold text-teal-700 ring-1 ring-teal-200 dark:bg-teal-500/15 dark:text-teal-300 dark:ring-teal-500/30">
-                {BRAND.city}
-              </span>
-            </div>
-          </div>
+    <div className="min-h-dvh bg-canvas text-fg">
+      {/* 56px Solid Navbar */}
+      <header className="sticky top-0 z-30 h-14 border-b border-line bg-surface">
+        <div className="mx-auto flex h-full max-w-[1160px] items-center justify-between gap-4 px-4 sm:px-6">
+          <button
+            type="button"
+            onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
+            className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap text-left"
+            aria-label={`${BRAND.name} ${BRAND.city} Beranda`}
+          >
+            <svg
+              className="h-[22px] w-[22px] shrink-0"
+              viewBox="0 0 24 24"
+              aria-hidden="true"
+            >
+              <polygon
+                points="12,1.5 21.5,7 21.5,17 12,22.5 2.5,17 2.5,7"
+                fill="var(--brand)"
+              />
+              <polygon
+                points="12,6.5 17,9.4 17,14.6 12,17.5 7,14.6 7,9.4"
+                fill="var(--surface-panel)"
+                opacity="0.92"
+              />
+              <circle cx="12" cy="12" r="2.2" fill="var(--accent)" />
+            </svg>
+            <span className="font-display text-[18px] font-extrabold tracking-tight text-fg">
+              {BRAND.name}
+            </span>
+            <span className="hidden h-3.5 w-px bg-line sm:inline-block" aria-hidden="true" />
+            <span className="hidden text-xs font-medium text-fg-muted sm:inline">
+              {BRAND.city}
+            </span>
+          </button>
 
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-300">
-            <a href="#cara-kerja" className="hover:text-teal-700 dark:hover:text-teal-300 transition">
+          <nav
+            className="hidden items-center gap-6 text-[13px] font-medium text-fg-secondary md:flex"
+            aria-label="Navigasi beranda"
+          >
+            <a href="#cara-kerja" className="transition hover:text-fg">
               Cara Kerja
             </a>
-            <a href="#contoh-solo" className="hover:text-teal-700 dark:hover:text-teal-300 transition">
-              Contoh Solo
+            <a href="#koridor-solo" className="transition hover:text-fg">
+              Koridor Solo
             </a>
-            <a href="#pertanyaan" className="hover:text-teal-700 dark:hover:text-teal-300 transition">
+            <a href="#pertanyaan" className="transition hover:text-fg">
               Pertanyaan
             </a>
           </nav>
 
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+            {user ? (
+              <button
+                type="button"
+                onClick={onOpenProjects}
+                className="inline-flex h-9 items-center gap-1.5 rounded-[10px] px-3 text-[13px] font-semibold text-fg-secondary transition hover:bg-elevated hover:text-fg"
+              >
+                <span className="whitespace-nowrap">Proyek &amp; Radar</span>
+                {projectCount > 0 && (
+                  <span className="inline-flex min-w-[18px] items-center justify-center rounded-full bg-brand-soft px-1.5 py-0.5 text-xs font-bold leading-none text-brand tabular-nums">
+                    {projectCount}
+                  </span>
+                )}
+              </button>
+            ) : (
+              (onOpenAuth || onOpenProjects) && (
+                <button
+                  type="button"
+                  onClick={onOpenAuth ?? onOpenProjects}
+                  className="inline-flex h-9 items-center rounded-[10px] px-3 text-[13px] font-semibold text-fg-secondary transition hover:bg-elevated hover:text-fg"
+                >
+                  Masuk
+                </button>
+              )
+            )}
             <button
               type="button"
               onClick={onToggleTheme}
-              className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:text-slate-900 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:text-white transition"
-              aria-label="Ganti tema tampilan"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-[10px] text-fg-secondary transition hover:bg-elevated hover:text-fg"
+              aria-label="Ganti tema terang atau gelap"
+              title={theme === "light" ? "Aktifkan mode gelap" : "Aktifkan mode terang"}
             >
-              {theme === "light" ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
+              {theme === "light" ? (
+                <Moon className="h-4 w-4" aria-hidden="true" />
+              ) : (
+                <Sun className="h-4 w-4" aria-hidden="true" />
+              )}
             </button>
             <button
               type="button"
               onClick={() => onOpenWorkspace({ category: heroCategory })}
-              className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-teal-600 px-4 py-2 text-xs font-bold text-white shadow-xs hover:bg-teal-500 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-600 transition"
+              className="inline-flex h-9 items-center rounded-[10px] bg-brand px-3.5 text-[13px] font-semibold text-brand-fg transition hover:bg-brand-hover"
             >
-              Buka Peta Solo
+              Buka Peta
             </button>
           </div>
         </div>
       </header>
 
       <main>
-        {/* Section 1: Asymmetric Split Hero + Instant Entry */}
-        <section className="mx-auto max-w-6xl px-4 pt-10 pb-14 sm:px-6 lg:pt-14 lg:pb-20">
-          <div className="grid items-start gap-10 lg:grid-cols-12">
-            {/* Left Column: Value Prop + Instant Entry Form */}
-            <div className="lg:col-span-7 space-y-6">
-              <h1 className="text-3xl font-extrabold tracking-tight text-slate-900 sm:text-5xl sm:leading-[1.12] dark:text-white">
-                Cek keramaian dan saingan sebelum teken sewa tempat di Solo.
-              </h1>
+        {/* Section 1: Asymmetric Split Hero (48% / 52%) */}
+        <section className="mx-auto max-w-[1160px] px-4 pt-10 pb-14 sm:px-6 lg:grid lg:grid-cols-[48%_52%] lg:items-center lg:gap-11 lg:pt-12 lg:pb-16">
+          <div>
+            <div className="mb-4 inline-flex items-center gap-2 text-xs font-semibold text-brand">
+              <span className="h-0.5 w-5 bg-brand" aria-hidden="true" />
+              {singleCategoryMode
+                ? `Analisis Lokasi ${activeCategoryLabel}`
+                : "Analisis Lokasi Usaha Kota Solo"}
+            </div>
 
-              <p className="max-w-xl text-base leading-relaxed text-slate-600 dark:text-slate-300">
-                Sebelum membayar sewa ruko untuk satu atau dua tahun, cek dulu seberapa ramai
-                pembelinya dan seberapa padat saingannya. Jika titik incaran sudah terlalu sesak,
-                kamu bisa melihat saran blok tetangga yang lebih lega dalam jarak di bawah 1 km.
-              </p>
+            <h1 className="font-display text-[32px] font-extrabold leading-[1.08] tracking-[-0.03em] text-fg sm:text-[42px] lg:text-[46px]">
+              {singleCategoryMode
+                ? `Cek keramaian dan saingan sebelum sewa lokasi ${activeCategoryLabel.toLowerCase()} di Solo.`
+                : "Cek keramaian dan saingan sebelum sewa lokasi usaha di Solo."}
+            </h1>
 
-              {/* Instant Entry Form */}
-              <form
-                onSubmit={handleInstantSubmit}
-                className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-3.5 dark:border-slate-800 dark:bg-slate-900"
+            <p className="mt-4 max-w-[470px] text-[15px] leading-relaxed text-fg-secondary">
+              Peta interaktif {totalAreas} area heksagon di Kota Surakarta. Lihat tingkat
+              persaingan, estimasi porsi pasar gerai baru, dan titik geser kurang dari 1 km yang
+              lebih lega.
+            </p>
+
+            {/* Category picker ONLY shown when multi-category mode is enabled */}
+            {!singleCategoryMode && (
+              <div
+                className="mt-5 inline-flex flex-wrap items-center gap-1 rounded-[10px] bg-elevated p-1"
+                role="group"
+                aria-label="Pilih kategori usaha"
               >
-                <div>
-                  <div className="mb-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
-                    1. Pilih jenis usaha yang ingin dibuka
+                {categoryList.map((cat) => {
+                  const active = heroCategory === cat;
+                  const Icon = CATEGORY_ICONS[cat];
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setHeroCategory(cat)}
+                      aria-pressed={active}
+                      className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-[8px] px-3 py-1.5 text-xs font-semibold transition ${
+                        active
+                          ? "bg-brand text-brand-fg shadow-xs"
+                          : "text-fg-secondary hover:text-fg"
+                      }`}
+                    >
+                      <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{CATEGORY_UI[cat].label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Instant Entry Bar */}
+            <form onSubmit={handleInstantSubmit} className="mt-6 max-w-[500px]">
+              <div ref={searchWrapRef} className="relative">
+                <div className="flex flex-col gap-2 rounded-[14px] border border-line bg-surface p-1.5 sm:flex-row sm:items-center">
+                  <label htmlFor="landing-solo-search" className="sr-only">
+                    Cari patokan di Solo
+                  </label>
+                  <input
+                    id="landing-solo-search"
+                    type="text"
+                    value={query}
+                    onFocus={() => setDropdownOpen(true)}
+                    onChange={(e) => {
+                      setQuery(e.target.value);
+                      setSelectedSpot(null);
+                      setDropdownOpen(true);
+                    }}
+                    placeholder="Ketik patokan: UNS, Slamet Riyadi, Manahan..."
+                    className="min-h-[42px] min-w-0 flex-1 bg-transparent px-3 text-[14px] text-fg placeholder:text-fg-muted focus:outline-hidden"
+                  />
+                  <button
+                    type="submit"
+                    className="inline-flex min-h-[42px] shrink-0 items-center justify-center rounded-[10px] bg-brand px-4 text-[13px] font-semibold text-brand-fg transition hover:bg-brand-hover"
+                  >
+                    Cek Lokasi Sekarang
+                  </button>
+                </div>
+
+                {dropdownOpen && searchResults.length > 0 && (
+                  <div
+                    role="listbox"
+                    className="absolute left-0 right-0 z-30 mt-1.5 max-h-60 overflow-y-auto rounded-[12px] border border-line bg-surface p-1 shadow-lg"
+                  >
+                    {searchResults.map((item) => (
+                      <button
+                        key={`${item.kind}-${item.h3_id}-${item.label}`}
+                        type="button"
+                        role="option"
+                        aria-selected={selectedSpot?.h3_id === item.h3_id}
+                        onClick={() => {
+                          setSelectedSpot(item);
+                          setQuery(item.label);
+                          setDropdownOpen(false);
+                        }}
+                        className="flex w-full items-center justify-between gap-2 rounded-[8px] px-3 py-2 text-left text-[13px] transition hover:bg-elevated"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate font-semibold text-fg">{item.label}</div>
+                          <div className="truncate text-xs text-fg-muted">{item.sublabel}</div>
+                        </div>
+                        <span className="shrink-0 text-xs font-semibold text-brand">Pilih</span>
+                      </button>
+                    ))}
                   </div>
-                  <div className="grid grid-cols-3 gap-2">
-                    {categoryList.map((cat) => {
-                      const active = heroCategory === cat;
-                      const Icon = CATEGORY_ICONS[cat];
+                )}
+              </div>
+            </form>
+
+            {/* Quick Jump Links */}
+            <div className="mt-3.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-fg-muted">
+              <span>Coba langsung:</span>
+              {heroPair.best && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenWorkspace({
+                      category: heroCategory,
+                      h3Id: heroPair.best?.h3_id,
+                    })
+                  }
+                  className="border-b border-dashed border-line font-medium text-fg-secondary transition hover:border-brand hover:text-brand"
+                >
+                  {heroPair.best.kelurahan_name || heroPair.best.zone_name}
+                </button>
+              )}
+              {heroPair.crowded && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenWorkspace({
+                      category: heroCategory,
+                      h3Id: heroPair.crowded?.h3_id,
+                    })
+                  }
+                  className="border-b border-dashed border-line font-medium text-fg-secondary transition hover:border-brand hover:text-brand"
+                >
+                  {heroPair.crowded.kelurahan_name || heroPair.crowded.zone_name}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onOpenWorkspace({ category: heroCategory })}
+                className="border-b border-dashed border-line font-medium text-fg-secondary transition hover:border-brand hover:text-brand"
+              >
+                Semua {totalAreas} area
+              </button>
+            </div>
+
+            <p className="mt-5 max-w-[470px] border-t border-line pt-4 text-[13px] text-fg-muted tabular-nums">
+              <strong className="font-semibold text-fg">{totalAreas} area terukur</strong> di 5
+              kecamatan Kota Surakarta. Data terbuka <strong>349.006 tapak bangunan</strong>.
+              Jelajahi peta dan bandingkan 3 titik gratis tanpa akun.
+            </p>
+          </div>
+
+          {/* Right Column: Interactive Stylized Surakarta SVG Hex Preview */}
+          <div className="mt-8 lg:mt-0">
+            <div
+              className="relative aspect-[4/3.15] overflow-hidden rounded-[14px] border border-line"
+              style={{ background: "var(--map-bg)" }}
+              aria-label={`Pratinjau peta sebaran ${activeCategoryLabel} Kota Solo`}
+            >
+              <div className="absolute top-3 left-3 z-10 inline-flex items-center gap-1.5 rounded-full border border-line bg-surface px-2.5 py-1 text-xs font-semibold text-fg-secondary">
+                <span className="h-1.5 w-1.5 rounded-full bg-brand" aria-hidden="true" />
+                Pratinjau Interaktif Solo
+              </div>
+
+              {loadingCells ? (
+                <div className="flex h-full items-center justify-center p-6 text-[13px] text-fg-muted">
+                  Memuat pratinjau sebaran Kota Surakarta...
+                </div>
+              ) : cellsError ? (
+                <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
+                  <AlertCircle className="h-6 w-6 text-status-danger" aria-hidden="true" />
+                  <p className="max-w-xs text-[13px] text-fg-secondary">{cellsError}</p>
+                  <button
+                    type="button"
+                    onClick={handleRetryCells}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-[10px] border border-line bg-surface px-3.5 py-2 text-xs font-semibold text-fg transition hover:bg-elevated"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                    Coba Lagi
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <svg
+                    viewBox="0 0 560 440"
+                    className="h-full w-full"
+                    role="img"
+                    aria-label="Peta skematis Kota Surakarta dengan perbandingan titik padat dan alternatif lebih lega"
+                  >
+                    <rect width="560" height="440" fill="var(--map-bg)" />
+                    <path
+                      d="M490,0 C510,110 470,220 530,330 C548,370 535,410 515,440"
+                      stroke="var(--map-river)"
+                      strokeWidth="32"
+                      fill="none"
+                      strokeLinecap="round"
+                    />
+                    <path
+                      d="M36,255 C180,252 320,254 492,265"
+                      stroke="var(--map-road-major)"
+                      strokeWidth="6.5"
+                      fill="none"
+                    />
+                    <path
+                      d="M45,168 C190,156 345,156 515,178"
+                      stroke="var(--map-road-major)"
+                      strokeWidth="4.5"
+                      fill="none"
+                    />
+                    <path
+                      d="M286,20 C284,150 280,280 278,420"
+                      stroke="var(--map-road-major)"
+                      strokeWidth="4"
+                      fill="none"
+                    />
+
+                    {projectedCells.map(({ cell, x, y }) => {
+                      const isCrowded = cell.h3_id === heroPair.crowded?.h3_id;
+                      const isBest = cell.h3_id === heroPair.best?.h3_id;
+                      const highlighted = isCrowded || isBest;
                       return (
-                        <button
-                          key={cat}
-                          type="button"
-                          onClick={() => setHeroCategory(cat)}
-                          className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition ${
-                            active
-                              ? "bg-teal-600 text-white shadow-xs"
-                              : "border border-slate-200 bg-stone-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-                          }`}
+                        <polygon
+                          key={cell.h3_id}
+                          points={hexPoints(x, y, highlighted ? 13 : 9)}
+                          fill={getRiskColor(cell.cannibalization_risk)}
+                          opacity={highlighted ? 0.92 : 0.45}
+                          stroke="var(--map-hex-stroke)"
+                          strokeWidth={highlighted ? 2.2 : 0.8}
+                          style={{ cursor: "pointer" }}
+                          onClick={() =>
+                            onOpenWorkspace({
+                              category: heroCategory,
+                              h3Id: cell.h3_id,
+                            })
+                          }
                         >
-                          <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                          <span>{CATEGORY_UI[cat].label}</span>
-                        </button>
+                          <title>
+                            {cell.zone_name} · Skor {cell.net_feasibility.toFixed(0)}/100 · Saingan{" "}
+                            {cell.cannibalization_risk.toFixed(0)}%
+                          </title>
+                        </polygon>
                       );
                     })}
-                  </div>
-                </div>
 
-                <div ref={searchWrapRef} className="relative">
-                  <label
-                    htmlFor="landing-solo-search"
-                    className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300"
-                  >
-                    2. Ketik kawasan atau patokan Solo incaranmu (opsional)
-                  </label>
-                  <div className="flex flex-col gap-2 sm:flex-row">
-                    <div className="relative flex-1">
-                      <Search
-                        className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
-                        aria-hidden="true"
-                      />
-                      <input
-                        id="landing-solo-search"
-                        type="text"
-                        value={query}
-                        onFocus={() => setDropdownOpen(true)}
-                        onChange={(e) => {
-                          setQuery(e.target.value);
-                          setSelectedSpot(null);
-                          setDropdownOpen(true);
-                        }}
-                        placeholder="Misal: Slamet Riyadi, UNS, Manahan..."
-                        className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-stone-50/70 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:bg-white focus:outline-hidden dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-teal-400"
-                      />
-                    </div>
-                    <button
-                      type="submit"
-                      className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-xl bg-teal-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-teal-500 transition"
+                    {heroPinCoords && (
+                      <>
+                        <path
+                          d={`M${heroPinCoords.p1.x.toFixed(1)},${heroPinCoords.p1.y.toFixed(1)} Q${((heroPinCoords.p1.x + heroPinCoords.p2.x) / 2).toFixed(1)},${(Math.min(heroPinCoords.p1.y, heroPinCoords.p2.y) - 42).toFixed(1)} ${heroPinCoords.p2.x.toFixed(1)},${heroPinCoords.p2.y.toFixed(1)}`}
+                          fill="none"
+                          stroke="var(--brand)"
+                          strokeWidth="2.4"
+                          strokeDasharray="6 4"
+                        />
+                        <circle
+                          cx={heroPinCoords.p1.x}
+                          cy={heroPinCoords.p1.y}
+                          r="6"
+                          fill="var(--status-danger)"
+                          stroke="var(--surface-panel)"
+                          strokeWidth="2"
+                        />
+                        <circle
+                          cx={heroPinCoords.p2.x}
+                          cy={heroPinCoords.p2.y}
+                          r="6"
+                          fill="var(--status-safe)"
+                          stroke="var(--surface-panel)"
+                          strokeWidth="2"
+                        />
+                      </>
+                    )}
+
+                    <text
+                      x="110"
+                      y="246"
+                      fontSize="11"
+                      fontWeight="600"
+                      fill="var(--map-label)"
+                      opacity="0.85"
                     >
-                      Cek Lokasi Sekarang
-                    </button>
-                  </div>
+                      Jl. Slamet Riyadi
+                    </text>
+                    <text
+                      x="388"
+                      y="338"
+                      fontSize="11"
+                      fontWeight="600"
+                      fill="var(--map-label)"
+                      opacity="0.75"
+                    >
+                      Bengawan Solo
+                    </text>
+                  </svg>
 
-                  {dropdownOpen && searchResults.length > 0 && (
-                    <div className="absolute left-0 right-0 z-30 mt-1.5 max-h-60 overflow-y-auto rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700 dark:bg-slate-900">
-                      {searchResults.map((item) => (
-                        <button
-                          key={`${item.kind}-${item.h3_id}-${item.label}`}
-                          type="button"
-                          onClick={() => {
-                            setSelectedSpot(item);
-                            setQuery(item.label);
-                            setDropdownOpen(false);
-                          }}
-                          className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs hover:bg-teal-50 dark:hover:bg-slate-800 transition"
-                        >
-                          <div>
-                            <div className="font-semibold text-slate-900 dark:text-white">
-                              {item.label}
-                            </div>
-                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                              {item.sublabel}
-                            </div>
-                          </div>
-                          <span className="text-[11px] font-semibold text-teal-700 dark:text-teal-300">
-                            Pilih
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                  <span className="inline-flex items-center gap-1">
-                    <Check className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400" />
-                    Gratis tanpa daftar
-                  </span>
-                  <span>469 area resmi Kota Surakarta</span>
-                  <span>349.006 data bangunan nyata</span>
-                </div>
-              </form>
-            </div>
-
-            {/* Right Column: Real Solo Comparison Preview Card */}
-            <div className="lg:col-span-5">
-              <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4 dark:border-slate-800 dark:bg-slate-900">
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <div className="text-xs font-bold uppercase tracking-wider text-teal-700 dark:text-teal-300">
-                      Data Nyata Solo
-                    </div>
-                    <h2 className="text-base font-extrabold text-slate-900 dark:text-white">
-                      Perbandingan 2 Titik di Solo ({CATEGORY_UI[heroCategory].label})
-                    </h2>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={onOpenDataModal}
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-                  >
-                    <Info className="h-3 w-3 text-teal-600 dark:text-teal-400" />
-                    Sumber Data
-                  </button>
-                </div>
-
-                {loadingPreview ? (
-                  <div className="space-y-3 py-4">
-                    <div className="h-24 animate-pulse rounded-xl bg-slate-100 dark:bg-slate-800" />
-                    <div className="h-24 animate-pulse rounded-xl bg-slate-100 dark:bg-slate-800" />
-                  </div>
-                ) : previewError ? (
-                  <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-xs text-rose-700 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200">
-                    {previewError}
-                  </div>
-                ) : heroPair.crowded && heroPair.best ? (
-                  <div className="space-y-3">
-                    {/* Crowded Spot */}
-                    <div className="rounded-xl border border-rose-200 bg-rose-50/50 p-3.5 dark:border-rose-500/30 dark:bg-rose-950/20">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-700 dark:bg-rose-500/20 dark:text-rose-300">
-                          Terlalu Padat Saingan
-                        </span>
-                        <span className="text-xs font-bold tabular-nums text-rose-700 dark:text-rose-300">
-                          Saingan {heroPair.crowded.cannibalization_risk.toFixed(0)}%
-                        </span>
-                      </div>
-                      <div className="mt-1.5 text-sm font-bold text-slate-900 dark:text-white">
-                        {heroPair.crowded.zone_name}
-                      </div>
-                      <div className="mt-1 flex items-center justify-between text-xs text-slate-600 dark:text-slate-300 tabular-nums">
-                        <span>
-                          {heroPair.crowded.target_count} gerai sejenis di sel ini · Porsi +1:{" "}
-                          <strong>{heroPair.crowded.post_entry_market_share.toFixed(0)}%</strong>
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onOpenWorkspace({
-                              category: heroCategory,
-                              h3Id: heroPair.crowded?.h3_id,
-                            })
-                          }
-                          className="font-semibold text-teal-700 hover:underline dark:text-teal-300"
-                        >
-                          Cek di peta
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Recommended Open Spot */}
-                    <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3.5 dark:border-emerald-500/30 dark:bg-emerald-950/20">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
-                          Peluang Lebih Lega
-                        </span>
-                        <span className="text-xs font-bold tabular-nums text-emerald-700 dark:text-emerald-300">
-                          Skor Lokasi {heroPair.best.net_feasibility.toFixed(0)}/100
-                        </span>
-                      </div>
-                      <div className="mt-1.5 text-sm font-bold text-slate-900 dark:text-white">
-                        {heroPair.best.zone_name}
-                      </div>
-                      <div className="mt-1 flex items-center justify-between text-xs text-slate-600 dark:text-slate-300 tabular-nums">
-                        <span>
-                          Saingan {heroPair.best.cannibalization_risk.toFixed(0)}% · Porsi +1:{" "}
-                          <strong>{heroPair.best.post_entry_market_share.toFixed(0)}%</strong>
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onOpenWorkspace({
-                              category: heroCategory,
-                              h3Id: heroPair.best?.h3_id,
-                            })
-                          }
-                          className="font-semibold text-teal-700 hover:underline dark:text-teal-300"
-                        >
-                          Buka titik ini
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                ) : null}
-              </div>
-            </div>
-          </div>
-        </section>
-
-        {/* Section 2: Editorial Contrast (Varied Rhythm) */}
-        <section
-          id="cara-kerja"
-          className="border-y border-slate-200/80 bg-white py-14 dark:border-slate-800 dark:bg-slate-900/50"
-        >
-          <div className="mx-auto max-w-6xl px-4 sm:px-6">
-            <div className="max-w-2xl">
-              <h2 className="text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl dark:text-white">
-                Beda tipis di peta, beda jauh nasib omzet bulanan.
-              </h2>
-              <p className="mt-2 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
-                Sering kali usaha sepi padahal produknya enak, sebab ruko yang disewa terlalu dekat
-                dengan banyak saingan atau jauh dari permukiman pembeli.
-              </p>
-            </div>
-
-            <div className="mt-8 grid gap-6 md:grid-cols-2">
-              <div className="rounded-2xl border border-slate-200 bg-stone-50 p-6 dark:border-slate-800 dark:bg-slate-950/60">
-                <div className="text-xs font-bold uppercase tracking-wider text-amber-700 dark:text-amber-400">
-                  Kebiasaan Lama: Survei Tebak-Tebakan
-                </div>
-                <ul className="mt-4 space-y-3 text-sm text-slate-600 dark:text-slate-300">
-                  <li>Mengira jalan ramai pasti cocok, padahal dalam 1 km sudah ada belasan kompetitor.</li>
-                  <li>Sulit menghitung seberapa padat rumah, kos, dan kampus di balik deretan ruko.</li>
-                  <li>Baru sadar lokasi kurang pas setelah kontrak sewa 1 sampai 2 tahun terlanjur dibayar.</li>
-                </ul>
-              </div>
-
-              <div className="rounded-2xl border border-teal-200 bg-teal-50/40 p-6 dark:border-teal-500/30 dark:bg-teal-950/20">
-                <div className="text-xs font-bold uppercase tracking-wider text-teal-700 dark:text-teal-300">
-                  Dengan LokaPas: Saring Sebelum Sewa
-                </div>
-                <ul className="mt-4 space-y-3 text-sm text-slate-700 dark:text-slate-200">
-                  <li className="flex items-start gap-2.5">
-                    <TrendingUp className="mt-0.5 h-4 w-4 shrink-0 text-teal-600 dark:text-teal-400" />
-                    <span>
-                      <strong>Ukur porsi pembeli (+1 gerai):</strong> hitung perkiraan porsi pasar
-                      yang realistis jika kamu membuka 1 gerai baru di titik tersebut.
-                    </span>
-                  </li>
-                  <li className="flex items-start gap-2.5">
-                    <Compass className="mt-0.5 h-4 w-4 shrink-0 text-teal-600 dark:text-teal-400" />
-                    <span>
-                      <strong>Cari lokasi geser &lt; 1 km:</strong> jika titik incaran terlalu
-                      padat, lihat saran blok tetangga di bawah 1 km yang saingannya lebih sedikit.
-                    </span>
-                  </li>
-                  <li className="flex items-start gap-2.5">
-                    <Store className="mt-0.5 h-4 w-4 shrink-0 text-teal-600 dark:text-teal-400" />
-                    <span>
-                      <strong>Bandingkan 2 hingga 3 ruko &amp; kirim WA:</strong> simpan kandidat
-                      ruko, lalu salin ringkasannya ke WhatsApp untuk dibahas bersama rekan usaha.
-                    </span>
-                  </li>
-                </ul>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        {/* Section 3: Interactive Live Showcase by Category */}
-        <section id="contoh-solo" className="mx-auto max-w-6xl px-4 py-14 sm:px-6">
-          <div className="flex flex-wrap items-end justify-between gap-4">
-            <div>
-              <h2 className="text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl dark:text-white">
-                Lihat kondisi nyata di Kota Solo sekarang
-              </h2>
-              <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-300">
-                Ganti jenis usaha untuk membandingkan titik paling padat dan titik peluang terbaik
-                dari 469 area Kota Surakarta.
-              </p>
-            </div>
-
-            <div className="flex items-center gap-1 rounded-xl bg-slate-200/70 p-1 dark:bg-slate-900">
-              {categoryList.map((cat) => {
-                const active = showcaseCategory === cat;
-                return (
-                  <button
-                    key={cat}
-                    type="button"
-                    onClick={() => setShowcaseCategory(cat)}
-                    className={`min-h-[38px] rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
-                      active
-                        ? "bg-white text-slate-900 shadow-xs dark:bg-teal-600 dark:text-white"
-                        : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
-                    }`}
-                  >
-                    {CATEGORY_UI[cat].label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="mt-6 grid gap-5 md:grid-cols-2">
-            {loadingShowcase || !showcasePair.crowded || !showcasePair.best ? (
-              <>
-                <div className="h-44 animate-pulse rounded-2xl bg-white border border-slate-200 dark:bg-slate-900 dark:border-slate-800" />
-                <div className="h-44 animate-pulse rounded-2xl bg-white border border-slate-200 dark:bg-slate-900 dark:border-slate-800" />
-              </>
-            ) : (
-              <>
-                <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-2xs dark:border-slate-800 dark:bg-slate-900">
-                  <div className="flex items-center justify-between">
-                    <span className="rounded-full bg-rose-50 px-2.5 py-1 text-[11px] font-bold text-rose-700 ring-1 ring-rose-200 dark:bg-rose-500/15 dark:text-rose-300 dark:ring-rose-500/30">
-                      Contoh Area Terlalu Padat
-                    </span>
-                    <span className="text-sm font-extrabold tabular-nums text-rose-600 dark:text-rose-400">
-                      Saingan {showcasePair.crowded.cannibalization_risk.toFixed(0)}%
-                    </span>
-                  </div>
-                  <h3 className="mt-3 text-lg font-extrabold text-slate-900 dark:text-white">
-                    {showcasePair.crowded.zone_name}
-                  </h3>
-                  <p className="mt-1 text-xs text-slate-600 dark:text-slate-300 tabular-nums">
-                    Sudah ada {showcasePair.crowded.target_count} gerai sejenis di titik ini.
-                    Potensi ramai {showcasePair.crowded.suitability_score.toFixed(0)}%, tetapi
-                    estimasi porsi pasar tersisa sekitar{" "}
-                    {showcasePair.crowded.post_entry_market_share.toFixed(0)}%.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onOpenWorkspace({
-                        category: showcaseCategory,
-                        h3Id: showcasePair.crowded?.h3_id,
-                      })
-                    }
-                    className="mt-4 inline-flex min-h-[40px] items-center rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800 transition"
-                  >
-                    Cari titik geser dari sini
-                  </button>
-                </div>
-
-                <div className="rounded-2xl border border-teal-200 bg-white p-6 shadow-2xs dark:border-teal-500/40 dark:bg-slate-900">
-                  <div className="flex items-center justify-between">
-                    <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-700 ring-1 ring-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:ring-emerald-500/30">
-                      Contoh Peluang Terbuka
-                    </span>
-                    <span className="text-sm font-extrabold tabular-nums text-teal-700 dark:text-teal-300">
-                      Skor Lokasi {showcasePair.best.net_feasibility.toFixed(0)}/100
-                    </span>
-                  </div>
-                  <h3 className="mt-3 text-lg font-extrabold text-slate-900 dark:text-white">
-                    {showcasePair.best.zone_name}
-                  </h3>
-                  <p className="mt-1 text-xs text-slate-600 dark:text-slate-300 tabular-nums">
-                    Potensi ramai {showcasePair.best.suitability_score.toFixed(0)}% dengan tingkat
-                    saingan lebih lega ({showcasePair.best.cannibalization_risk.toFixed(0)}%) dan
-                    estimasi porsi pasar {showcasePair.best.post_entry_market_share.toFixed(0)}%.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onOpenWorkspace({
-                        category: showcaseCategory,
-                        h3Id: showcasePair.best?.h3_id,
-                      })
-                    }
-                    className="mt-4 inline-flex min-h-[40px] items-center rounded-xl bg-teal-600 px-4 py-2 text-xs font-bold text-white hover:bg-teal-500 transition"
-                  >
-                    Lihat titik ini di peta
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
-        </section>
-
-        {/* Section 4: Product-Specific FAQ Accordion */}
-        <section
-          id="pertanyaan"
-          className="border-t border-slate-200/80 bg-white py-14 dark:border-slate-800 dark:bg-slate-900/50"
-        >
-          <div className="mx-auto max-w-3xl px-4 sm:px-6">
-            <h2 className="text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white">
-              Pertanyaan yang Sering Muncul
-            </h2>
-            <div className="mt-6 divide-y divide-slate-200 rounded-2xl border border-slate-200 bg-stone-50/50 dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-950/60">
-              {FAQ_ITEMS.map((item, idx) => {
-                const isOpen = openFaq === idx;
-                return (
-                  <div key={item.q}>
+                  {heroPair.crowded && (
                     <button
                       type="button"
-                      aria-expanded={isOpen}
-                      onClick={() => setOpenFaq(isOpen ? null : idx)}
-                      className="flex min-h-[52px] w-full items-center justify-between gap-4 px-5 py-3.5 text-left text-sm font-bold text-slate-900 hover:bg-slate-100/70 dark:text-white dark:hover:bg-slate-900 transition"
+                      onClick={() =>
+                        onOpenWorkspace({
+                          category: heroCategory,
+                          h3Id: heroPair.crowded?.h3_id,
+                        })
+                      }
+                      className="absolute bottom-[68px] left-4 hidden max-w-[205px] rounded-[14px] border border-line bg-surface px-3 py-2.5 text-left shadow-lg transition hover:-translate-y-0.5 hover:border-brand sm:block"
                     >
-                      <span>{item.q}</span>
-                      {isOpen ? (
-                        <ChevronUp className="h-4 w-4 shrink-0 text-slate-500" />
-                      ) : (
-                        <ChevronDown className="h-4 w-4 shrink-0 text-slate-500" />
-                      )}
+                      <div className="flex items-center gap-1.5 text-xs font-bold text-status-danger">
+                        <span
+                          className="h-1.5 w-1.5 rounded-full bg-status-danger"
+                          aria-hidden="true"
+                        />
+                        Titik Padat
+                      </div>
+                      <div className="mt-0.5 truncate text-[13px] font-bold text-fg">
+                        {heroPair.crowded.zone_name}
+                      </div>
+                      <div className="text-xs text-fg-muted tabular-nums">
+                        Saingan {heroPair.crowded.cannibalization_risk.toFixed(0)}% · Skor{" "}
+                        {heroPair.crowded.net_feasibility.toFixed(0)}
+                      </div>
                     </button>
-                    {isOpen && (
-                      <p className="px-5 pb-4 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-                        {item.a}
-                      </p>
-                    )}
-                  </div>
-                );
-              })}
+                  )}
+
+                  {heroPair.best && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOpenWorkspace({
+                          category: heroCategory,
+                          h3Id: heroPair.best?.h3_id,
+                        })
+                      }
+                      className="absolute right-4 bottom-4 max-w-[220px] rounded-[14px] border border-line bg-surface px-3 py-2.5 text-left shadow-lg transition hover:-translate-y-0.5 hover:border-brand"
+                    >
+                      <div className="flex items-center gap-1.5 text-xs font-bold text-status-safe">
+                        <span
+                          className="h-1.5 w-1.5 rounded-full bg-status-safe"
+                          aria-hidden="true"
+                        />
+                        Peluang Lebih Lega
+                      </div>
+                      <div className="mt-0.5 truncate text-[13px] font-bold text-fg">
+                        {heroPair.best.zone_name}
+                      </div>
+                      <div className="text-xs text-fg-muted tabular-nums">
+                        Saingan {heroPair.best.cannibalization_risk.toFixed(0)}% · Skor{" "}
+                        {heroPair.best.net_feasibility.toFixed(0)}
+                      </div>
+                    </button>
+                  )}
+                </>
+              )}
             </div>
           </div>
         </section>
 
-        {/* Section 5: Focused Closing CTA */}
-        <section className="mx-auto max-w-6xl px-4 py-14 sm:px-6">
-          <div className="flex flex-col items-start justify-between gap-6 rounded-2xl bg-teal-700 px-6 py-8 text-white sm:flex-row sm:items-center sm:px-8">
-            <div>
-              <h2 className="text-xl font-extrabold sm:text-2xl">
-                Sudah punya 2 atau 3 kandidat ruko di Solo?
+        {/* Section 2: 2-Column Hairline Editorial Contrast (NO twin boxed cards) */}
+        <section className="mx-auto max-w-[1160px] px-4 sm:px-6">
+          <div className="grid border-y border-line md:grid-cols-2">
+            <div className="py-8 md:py-9 md:pr-8">
+              <div className="text-xs font-bold uppercase tracking-wider text-fg-muted">
+                Cara Lama
+              </div>
+              <h2 className="mt-2 font-display text-[22px] font-bold tracking-tight text-fg">
+                Menebak dari survei jalan kaki
               </h2>
-              <p className="mt-1 text-sm text-teal-100">
-                Cek skornya dulu dan simpan perbandingannya sebagai bahan pertimbangan saat negosiasi sewa.
+              <ul className="mt-3.5 space-y-2.5 text-[14px] leading-relaxed text-fg-secondary">
+                <li className="flex items-start gap-2.5">
+                  <span className="mt-0.5 shrink-0 font-bold text-status-danger" aria-hidden="true">
+                    x
+                  </span>
+                  <span>
+                    Terlihat ramai sore hari, padahal sudah banyak saingan dalam radius 1 km.
+                  </span>
+                </li>
+                <li className="flex items-start gap-2.5">
+                  <span className="mt-0.5 shrink-0 font-bold text-status-danger" aria-hidden="true">
+                    x
+                  </span>
+                  <span>
+                    Sulit membandingkan penawaran sewa ruko antar kelurahan secara objektif.
+                  </span>
+                </li>
+                <li className="flex items-start gap-2.5">
+                  <span className="mt-0.5 shrink-0 font-bold text-status-danger" aria-hidden="true">
+                    x
+                  </span>
+                  <span>
+                    Baru tahu ada kompetitor baru buka setelah terlanjur tanda tangan kontrak.
+                  </span>
+                </li>
+              </ul>
+            </div>
+
+            <div className="border-t border-line py-8 md:border-t-0 md:border-l md:py-9 md:pl-8">
+              <div className="text-xs font-bold uppercase tracking-wider text-brand">
+                Dengan {BRAND.name} Solo
+              </div>
+              <h2 className="mt-2 font-display text-[22px] font-bold tracking-tight text-fg">
+                Mengecek dengan peta &amp; hitungan porsi pasar
+              </h2>
+              <ul className="mt-3.5 space-y-2.5 text-[14px] leading-relaxed text-fg-secondary">
+                <li className="flex items-start gap-2.5">
+                  <span className="mt-0.5 shrink-0 font-bold text-status-safe" aria-hidden="true">
+                    +
+                  </span>
+                  <span>
+                    Skor lokasi 0 sampai 100 dihitung dari warga sekitar, akses jalan, dan
+                    kepadatan saingan.
+                  </span>
+                </li>
+                <li className="flex items-start gap-2.5">
+                  <span className="mt-0.5 shrink-0 font-bold text-status-safe" aria-hidden="true">
+                    +
+                  </span>
+                  <span>
+                    Langsung diberi saran geser kurang dari 1 km yang lebih lega tanpa keluar dari
+                    koridor utama.
+                  </span>
+                </li>
+                <li className="flex items-start gap-2.5">
+                  <span className="mt-0.5 shrink-0 font-bold text-status-safe" aria-hidden="true">
+                    +
+                  </span>
+                  <span>
+                    Catat harga sewa terhadap kelas biaya kawasan dan pantau kompetitor baru lewat
+                    Radar Cabang.
+                  </span>
+                </li>
+              </ul>
+            </div>
+          </div>
+        </section>
+
+        {/* Section 3: Interactive 3-Corridor Tabs */}
+        <section id="koridor-solo" className="mx-auto max-w-[1160px] px-4 py-14 sm:px-6">
+          <div className="mb-6">
+            <h2 className="font-display text-[28px] font-bold leading-tight tracking-tight text-fg">
+              Bandingkan tiga koridor nyata di Solo
+            </h2>
+            <p className="mt-1.5 text-[14px] text-fg-secondary">
+              Pilih koridor untuk melihat beda skor, tingkat persaingan, dan peluang pergeseran
+              berdasarkan data {activeCategoryLabel}.
+            </p>
+          </div>
+
+          <div
+            className="mb-7 flex gap-1 overflow-x-auto border-b border-line"
+            role="tablist"
+            aria-label="Pilih koridor Kota Solo"
+          >
+            {(Object.keys(CORRIDOR_META) as CorridorKey[]).map((key) => {
+              const active = activeCorridor === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setActiveCorridor(key)}
+                  className={`-mb-px min-h-[42px] whitespace-nowrap border-b-2 px-3.5 py-2.5 text-[13px] font-semibold transition ${
+                    active
+                      ? "border-brand text-brand"
+                      : "border-transparent text-fg-secondary hover:text-fg"
+                  }`}
+                >
+                  {CORRIDOR_META[key].label}
+                </button>
+              );
+            })}
+          </div>
+
+          {loadingCells ? (
+            <div className="grid items-center gap-8 md:grid-cols-[1.05fr_0.95fr]">
+              <div className="aspect-[16/10] animate-pulse rounded-[14px] border border-line bg-elevated" />
+              <div className="space-y-3">
+                <div className="h-7 w-2/3 animate-pulse rounded bg-elevated" />
+                <div className="h-16 w-full animate-pulse rounded bg-elevated" />
+                <div className="h-20 w-full animate-pulse rounded bg-elevated" />
+              </div>
+            </div>
+          ) : cellsError ? (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-4 rounded-[14px] border border-status-danger/30 bg-status-danger-soft px-5 py-4 text-[13px] text-status-danger"
+            >
+              <div className="flex items-center gap-2">
+                <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{cellsError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={handleRetryCells}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-[10px] border border-status-danger/40 bg-surface px-3.5 py-1.5 text-xs font-semibold text-fg transition hover:bg-elevated"
+              >
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                Coba Lagi
+              </button>
+            </div>
+          ) : corridorData ? (
+            <div className="grid items-center gap-8 md:grid-cols-[1.05fr_0.95fr]">
+              <div
+                className="relative aspect-[16/10] overflow-hidden rounded-[14px] border border-line"
+                style={{ background: "var(--map-bg)" }}
+              >
+                <svg
+                  viewBox="0 0 420 250"
+                  className="h-full w-full"
+                  role="img"
+                  aria-label={`Peta ringkas ${corridorData.meta.title}`}
+                >
+                  <rect width="420" height="250" fill="var(--map-bg)" />
+                  <path
+                    d="M0,128 C120,122 280,118 420,132"
+                    stroke="var(--map-road-major)"
+                    strokeWidth="9"
+                    fill="none"
+                  />
+                  <path
+                    d="M195,0 L205,250"
+                    stroke="var(--map-road-minor)"
+                    strokeWidth="5"
+                    fill="none"
+                  />
+                  <path
+                    d="M126,120 Q210,56 294,126"
+                    fill="none"
+                    stroke="var(--brand)"
+                    strokeWidth="2.4"
+                    strokeDasharray="6 4"
+                  />
+
+                  <g
+                    style={{ cursor: "pointer" }}
+                    onClick={() =>
+                      onOpenWorkspace({
+                        category: heroCategory,
+                        h3Id: corridorData.contrast.h3_id,
+                      })
+                    }
+                  >
+                    <polygon
+                      points={hexPoints(126, 120, 28)}
+                      fill={getRiskColor(corridorData.contrast.cannibalization_risk)}
+                      opacity="0.82"
+                      stroke="var(--surface-panel)"
+                      strokeWidth="2"
+                    />
+                    <text
+                      x="126"
+                      y="166"
+                      textAnchor="middle"
+                      fontSize="12"
+                      fontWeight="700"
+                      fill="var(--fg-primary)"
+                    >
+                      {(corridorData.contrast.kelurahan_name || corridorData.contrast.zone_name).slice(
+                        0,
+                        18
+                      )}
+                    </text>
+                    <text
+                      x="126"
+                      y="182"
+                      textAnchor="middle"
+                      fontSize="11"
+                      fill="var(--fg-secondary)"
+                    >
+                      Saingan {corridorData.contrast.cannibalization_risk.toFixed(0)}%
+                    </text>
+                  </g>
+
+                  <g
+                    style={{ cursor: "pointer" }}
+                    onClick={() =>
+                      onOpenWorkspace({
+                        category: heroCategory,
+                        h3Id: corridorData.primary.h3_id,
+                      })
+                    }
+                  >
+                    <polygon
+                      points={hexPoints(294, 126, 28)}
+                      fill={getRiskColor(corridorData.primary.cannibalization_risk)}
+                      opacity="0.88"
+                      stroke="var(--surface-panel)"
+                      strokeWidth="2"
+                    />
+                    <text
+                      x="294"
+                      y="172"
+                      textAnchor="middle"
+                      fontSize="12"
+                      fontWeight="700"
+                      fill="var(--fg-primary)"
+                    >
+                      {(corridorData.primary.kelurahan_name || corridorData.primary.zone_name).slice(
+                        0,
+                        18
+                      )}
+                    </text>
+                    <text
+                      x="294"
+                      y="188"
+                      textAnchor="middle"
+                      fontSize="11"
+                      fill="var(--fg-secondary)"
+                    >
+                      Skor {corridorData.primary.net_feasibility.toFixed(0)}/100
+                    </text>
+                  </g>
+                </svg>
+              </div>
+
+              <div>
+                <h3 className="font-display text-[22px] font-bold tracking-tight text-fg">
+                  {corridorData.meta.title}
+                </h3>
+                <p className="mt-2 text-[14px] leading-relaxed text-fg-secondary">
+                  {corridorData.meta.desc}
+                </p>
+
+                <div className="my-5 grid grid-cols-3 gap-4 border-y border-line py-4 tabular-nums">
+                  <div>
+                    <div className="text-xs text-fg-muted">Skor Terbaik</div>
+                    <div className="mt-1 font-display text-[26px] font-bold leading-none text-fg">
+                      {corridorData.primary.net_feasibility.toFixed(0)}
+                      <span className="text-xs font-medium text-fg-muted">/100</span>
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-xs text-fg-muted">Tingkat Saingan</div>
+                    <div className="mt-1 font-display text-[26px] font-bold leading-none text-fg">
+                      {corridorData.primary.cannibalization_risk.toFixed(0)}%
+                    </div>
+                    <div className="mt-1 text-xs text-fg-secondary">
+                      {corridorData.primary.target_count} gerai di sel
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-xs text-fg-muted">Porsi +1 Gerai</div>
+                    <div className="mt-1 font-display text-[26px] font-bold leading-none text-fg">
+                      {corridorData.primary.post_entry_market_share.toFixed(0)}%
+                    </div>
+                    <div className="mt-1 text-xs text-fg-secondary">
+                      {corridorData.primary.commercial_zone_tier}
+                    </div>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenWorkspace({
+                      category: heroCategory,
+                      h3Id: corridorData.primary.h3_id,
+                    })
+                  }
+                  className="inline-flex min-h-[42px] items-center rounded-[10px] bg-brand px-4 py-2 text-[13px] font-semibold text-brand-fg transition hover:bg-brand-hover"
+                >
+                  Buka Koridor Ini di Peta
+                </button>
+              </div>
+            </div>
+          ) : null}
+        </section>
+
+        {/* Section 4: 3-Stage Pra-Sewa -> Pasca-Buka Strip */}
+        <section id="cara-kerja" className="mx-auto max-w-[1160px] px-4 py-6 sm:px-6">
+          <div className="mb-6">
+            <h2 className="font-display text-[28px] font-bold leading-tight tracking-tight text-fg">
+              Satu alur dari survei awal sampai gerai berjalan
+            </h2>
+            <p className="mt-1.5 text-[14px] text-fg-secondary">
+              Tidak berhenti di peta eksplorasi. Dipakai terus saat negosiasi sewa hingga memantau
+              cabang.
+            </p>
+          </div>
+          <div className="grid border-y border-line md:grid-cols-3">
+            <div className="py-7 md:pr-6">
+              <div className="font-mono text-xs font-medium text-accent">01 · PRA-SEWA</div>
+              <h3 className="mt-2 font-display text-[17px] font-bold text-fg">
+                Pilih titik &amp; bandingkan
+              </h3>
+              <p className="mt-1.5 text-[13px] leading-relaxed text-fg-secondary">
+                Cek skor lokasi, lihat titik geser kurang dari 1 km, dan simpan hingga 3 kandidat
+                di Bandingkan Cepat tanpa login.
+              </p>
+            </div>
+            <div className="border-t border-line py-7 md:border-t-0 md:border-l md:px-6">
+              <div className="font-mono text-xs font-medium text-accent">02 · NEGOSIASI</div>
+              <h3 className="mt-2 font-display text-[17px] font-bold text-fg">
+                Catat sewa &amp; survei di Proyek
+              </h3>
+              <p className="mt-1.5 text-[13px] leading-relaxed text-fg-secondary">
+                Impor kandidat ke ruang Proyek Survei. Masukkan penawaran sewa per tahun untuk
+                melihat beban per bulan dan kewajaran kawasan.
+              </p>
+            </div>
+            <div className="border-t border-line py-7 md:border-t-0 md:border-l md:pl-6">
+              <div className="font-mono text-xs font-medium text-accent">03 · PASCA-BUKA</div>
+              <h3 className="mt-2 font-display text-[17px] font-bold text-fg">
+                Pantau kompetitor baru lewat Radar
+              </h3>
+              <p className="mt-1.5 text-[13px] leading-relaxed text-fg-secondary">
+                Ubah status ruko menjadi Sudah Buka agar masuk Radar Cabang. Dapatkan sinyal saat
+                ada kompetitor baru dalam radius 1 km.
+              </p>
+            </div>
+          </div>
+        </section>
+
+        {/* Section 5: Honest 5-item v2 FAQ Accordion */}
+        <section id="pertanyaan" className="mx-auto max-w-[1160px] px-4 py-14 sm:px-6">
+          <div className="mb-6">
+            <h2 className="font-display text-[28px] font-bold leading-tight tracking-tight text-fg">
+              Pertanyaan yang sering diajukan
+            </h2>
+            <p className="mt-1.5 text-[14px] text-fg-secondary">
+              Jawaban terbuka soal batasan data, biaya penggunaan, dan cakupan wilayah.
+            </p>
+          </div>
+
+          <div className="divide-y divide-line border-y border-line">
+            {FAQ_ITEMS.map((item, idx) => {
+              const isOpen = openFaq === idx;
+              return (
+                <div key={item.q}>
+                  <button
+                    type="button"
+                    aria-expanded={isOpen}
+                    onClick={() => setOpenFaq(isOpen ? null : idx)}
+                    className="flex min-h-[54px] w-full items-center justify-between gap-4 py-4 text-left text-[15px] font-semibold text-fg transition hover:text-brand"
+                  >
+                    <span>{item.q}</span>
+                    {isOpen ? (
+                      <ChevronUp className="h-4 w-4 shrink-0 text-fg-muted" aria-hidden="true" />
+                    ) : (
+                      <ChevronDown className="h-4 w-4 shrink-0 text-fg-muted" aria-hidden="true" />
+                    )}
+                  </button>
+                  {isOpen && (
+                    <p className="max-w-3xl pb-5 text-[14px] leading-relaxed text-fg-secondary">
+                      {item.a}
+                    </p>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* Closing CTA */}
+        <section className="mx-auto max-w-[1160px] px-4 pb-12 sm:px-6">
+          <div className="flex flex-col items-start justify-between gap-5 rounded-[14px] border border-line bg-surface p-6 sm:flex-row sm:items-center sm:p-8">
+            <div>
+              <h2 className="font-display text-[24px] font-bold tracking-tight text-fg">
+                Siap cek lokasi incaranmu di Solo?
+              </h2>
+              <p className="mt-1 text-[14px] text-fg-secondary">
+                Mulai dari patokan terdekat dan bandingkan maksimal 3 titik langsung di browser.
               </p>
             </div>
             <button
               type="button"
               onClick={() => onOpenWorkspace({ category: heroCategory })}
-              className="inline-flex min-h-[44px] shrink-0 items-center justify-center rounded-xl bg-white px-5 py-2.5 text-sm font-bold text-teal-800 shadow-sm hover:bg-teal-50 transition"
+              className="inline-flex min-h-[44px] shrink-0 items-center justify-center rounded-[10px] bg-brand px-5 py-2.5 text-[14px] font-semibold text-brand-fg transition hover:bg-brand-hover"
             >
-              Buka Peta Interaktif Solo
+              Buka Peta Solo
             </button>
           </div>
         </section>
       </main>
 
       {/* Compact Single-Row Footer */}
-      <footer className="border-t border-slate-200 bg-white py-6 dark:border-slate-800 dark:bg-slate-950">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-4 text-xs text-slate-500 sm:px-6 dark:text-slate-400">
-          <div className="flex items-center gap-2 font-semibold text-slate-700 dark:text-slate-300">
-            <span>{BRAND.name}</span>
-            <span>·</span>
-            <span>Panduan Lokasi Usaha {BRAND.cityFormal}</span>
+      <footer className="border-t border-line bg-surface">
+        <div className="mx-auto flex max-w-[1160px] flex-wrap items-center justify-between gap-4 px-4 py-5 text-[13px] text-fg-muted sm:px-6">
+          <div>
+            <strong className="font-semibold text-fg">{BRAND.name}</strong> | Cakupan{" "}
+            {BRAND.cityFormal}
+            {singleCategoryMode ? `, khusus analisis ${activeCategoryLabel}.` : "."}
           </div>
           <button
             type="button"
             onClick={onOpenDataModal}
-            className="font-semibold text-teal-700 hover:underline dark:text-teal-300"
+            className="font-semibold text-brand hover:underline"
           >
             Tentang Data &amp; Validasi
           </button>

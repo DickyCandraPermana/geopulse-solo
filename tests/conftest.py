@@ -10,6 +10,15 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from backend.db import create_engine_for_url, dispose_runtime_engines, get_db, init_db
 from backend.main import app
+from backend.routers import auth as auth_router
+
+
+@pytest.fixture(autouse=True)
+def _reset_auth_rate_limiters() -> Generator[None, None, None]:
+    """Ensure in-memory auth rate limiters never leak state across tests."""
+    auth_router.reset_rate_limiters()
+    yield
+    auth_router.reset_rate_limiters()
 
 
 @pytest.fixture()

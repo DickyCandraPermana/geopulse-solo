@@ -32,6 +32,7 @@ from backend.auth import (
 )
 from backend.db import get_db
 from backend.models import MagicLinkToken, User
+from backend.rate_limit import SlidingWindowRateLimiter
 from backend.schemas import (
     AuthTokenResponse,
     GoogleAuthRequest,
@@ -48,7 +49,44 @@ logger = logging.getLogger(__name__)
 
 MAGIC_LINK_EXPIRE_MINUTES = 15
 
+login_rate_limiter = SlidingWindowRateLimiter(max_requests=10, window_seconds=300)
+register_rate_limiter = SlidingWindowRateLimiter(max_requests=5, window_seconds=900)
+magic_link_rate_limiter = SlidingWindowRateLimiter(max_requests=3, window_seconds=900)
+
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
+
+
+def reset_rate_limiters() -> None:
+    """Reset in-memory auth rate limiters (used by test fixtures)."""
+    login_rate_limiter.reset()
+    register_rate_limiter.reset()
+    magic_link_rate_limiter.reset()
+
+
+def _rate_limit_enabled() -> bool:
+    return os.getenv("RATE_LIMIT_ENABLED", "true").strip().lower() in {"1", "true", "yes"}
+
+
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "").strip()
+    candidate = forwarded.split(",", 1)[0].strip() if forwarded else ""
+    if not candidate and request.client and request.client.host:
+        candidate = str(request.client.host).strip()
+    if not candidate:
+        return "unknown"
+    return "".join(ch for ch in candidate[:64] if ch.isalnum() or ch in ".:-") or "unknown"
+
+
+def _enforce_rate_limit(limiter: SlidingWindowRateLimiter, key: str, detail: str) -> None:
+    if not _rate_limit_enabled():
+        return
+    allowed, retry_after = limiter.check(key)
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=detail,
+            headers={"Retry-After": str(retry_after)},
+        )
 
 
 def _issue_session_response(response: Response, user: User) -> AuthTokenResponse:
@@ -200,10 +238,16 @@ def verify_google_id_token(id_token: str) -> dict[str, Any]:
 @router.post("/register", response_model=AuthTokenResponse, status_code=status.HTTP_201_CREATED)
 def register(
     payload: RegisterRequest,
+    request: Request,
     response: Response,
     db: Session = Depends(get_db),
 ) -> AuthTokenResponse:
     """Register a new email + Argon2id password account."""
+    _enforce_rate_limit(
+        register_rate_limiter,
+        f"register:{_client_ip(request)}",
+        "Terlalu banyak percobaan pendaftaran. Coba lagi nanti.",
+    )
     existing = db.scalar(select(User).where(User.email == payload.email))
     if existing is not None:
         raise HTTPException(
@@ -233,10 +277,18 @@ def register(
 @router.post("/login", response_model=AuthTokenResponse)
 def login(
     payload: LoginRequest,
+    request: Request,
     response: Response,
     db: Session = Depends(get_db),
 ) -> AuthTokenResponse:
     """Authenticate an existing email/password account."""
+    ip = _client_ip(request)
+    email = payload.email.strip().lower()
+    _enforce_rate_limit(
+        login_rate_limiter,
+        f"login:{ip}:{email}",
+        "Terlalu banyak percobaan masuk. Coba lagi nanti.",
+    )
     user = db.scalar(select(User).where(User.email == payload.email))
     if user is None or not user.password_hash or not verify_password(payload.password, user.password_hash):
         raise HTTPException(
@@ -249,9 +301,22 @@ def login(
 @router.post("/magic-link", response_model=MagicLinkRequestResponse, status_code=status.HTTP_202_ACCEPTED)
 def request_magic_link(
     payload: MagicLinkRequest,
+    request: Request,
     db: Session = Depends(get_db),
 ) -> MagicLinkRequestResponse:
     """Issue a single-use SHA-256 hashed magic-link login token."""
+    ip = _client_ip(request)
+    email = payload.email.strip().lower()
+    _enforce_rate_limit(
+        magic_link_rate_limiter,
+        f"magic-ip:{ip}",
+        "Terlalu banyak permintaan tautan masuk. Coba lagi nanti.",
+    )
+    _enforce_rate_limit(
+        magic_link_rate_limiter,
+        f"magic-email:{email}",
+        "Terlalu banyak permintaan tautan masuk untuk email ini. Coba lagi nanti.",
+    )
     user = db.scalar(select(User).where(User.email == payload.email))
     raw_token = generate_magic_link_token()
     record = MagicLinkToken(
@@ -446,12 +511,40 @@ def refresh_session(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Akun tidak ditemukan.",
         )
+    try:
+        token_version = int(payload.get("tv", 0))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Sesi tidak valid atau telah kedaluwarsa.",
+        ) from exc
+    if token_version != int(user.token_version):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Sesi telah diakhiri. Silakan masuk kembali.",
+        )
     return _issue_session_response(response, user)
 
 
 @router.post("/logout", response_model=LogoutResponse)
-def logout(response: Response) -> LogoutResponse:
-    """Clear the HttpOnly refresh token cookie."""
+def logout(
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+) -> LogoutResponse:
+    """Revoke active refresh token version when present and clear the HttpOnly cookie."""
+    refresh_token = request.cookies.get(REFRESH_COOKIE_NAME)
+    if refresh_token:
+        try:
+            payload = decode_token(refresh_token, expected_type="refresh")
+            user = db.get(User, str(payload["sub"]))
+            if user is not None:
+                token_tv = payload.get("tv")
+                if token_tv is not None and int(token_tv) == int(user.token_version):
+                    user.token_version = int(user.token_version) + 1
+                    db.commit()
+        except (HTTPException, TypeError, ValueError):
+            db.rollback()
     clear_refresh_cookie(response)
     return LogoutResponse(status="ok")
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
@@ -38,9 +39,14 @@ FRONTEND_DIST = (ROOT_DIR / "frontend" / "dist").resolve()
 service = SpatialService(DB_PATH)
 
 
+def _auto_create_tables_enabled() -> bool:
+    return os.getenv("AUTO_CREATE_TABLES", "true").strip().lower() in {"1", "true", "yes"}
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    init_db()
+    if _auto_create_tables_enabled():
+        init_db()
     yield
     service.close()
 

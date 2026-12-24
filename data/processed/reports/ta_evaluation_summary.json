@@ -1,0 +1,161 @@
+{
+  "generated_at": "2026-12-24T10:07:56.085914+00:00",
+  "db_path": "D:\\semester 6\\ta-ideas-plans\\geopulse-solo\\data\\processed\\geopulse_solo.duckdb",
+  "category": "coffee_shop",
+  "population_macro_consistency": {
+    "n_cells": 469,
+    "bps_total_2025": 529079,
+    "bps_youth_2025": 157290,
+    "kontur_total": 320167,
+    "kontur_abs_error": -208912,
+    "kontur_rel_error_pct": -39.49,
+    "worldpop_total": 530321.68,
+    "worldpop_abs_error": 1242.68,
+    "worldpop_rel_error_pct": 0.23,
+    "worldpop_youth_15_34": 151668.01,
+    "worldpop_youth_abs_error": -5621.99,
+    "worldpop_youth_rel_error_pct": -3.57
+  },
+  "rent_calibration_all": {
+    "csv_path": "D:\\semester 6\\ta-ideas-plans\\geopulse-solo\\docs\\template_kalibrasi_sewa_surakarta.csv",
+    "verified_only": false,
+    "n_samples": 8,
+    "n_excluded_non_rent": 2,
+    "spearman_rho": 0.8365,
+    "p_value": 0.009628,
+    "normalized_n_samples": 5,
+    "normalized_spearman_rho": 0.527,
+    "normalized_p_value": 0.361455
+  },
+  "rent_calibration_verified_only": {
+    "csv_path": "D:\\semester 6\\ta-ideas-plans\\geopulse-solo\\docs\\template_kalibrasi_sewa_surakarta.csv",
+    "verified_only": true,
+    "n_samples": 0,
+    "n_excluded_non_rent": 2,
+    "spearman_rho": null,
+    "p_value": null,
+    "normalized_n_samples": 0,
+    "normalized_spearman_rho": null,
+    "normalized_p_value": null
+  },
+  "buffered_spatial_cv": [
+    {
+      "buffer_ring": 0,
+      "model_name": "Logistic Regression (L2)",
+      "mean_train_dropped": 0.0,
+      "roc_auc": 0.7943,
+      "pr_auc": 0.8758,
+      "ndcg_at_10": 1.0,
+      "brier_score": 0.1778
+    },
+    {
+      "buffer_ring": 0,
+      "model_name": "XGBoost (Full + Spatial Lag)",
+      "mean_train_dropped": 0.0,
+      "roc_auc": 0.766,
+      "pr_auc": 0.8286,
+      "ndcg_at_10": 0.6442,
+      "brier_score": 0.1878
+    },
+    {
+      "buffer_ring": 1,
+      "model_name": "Logistic Regression (L2)",
+      "mean_train_dropped": 20.8,
+      "roc_auc": 0.7922,
+      "pr_auc": 0.8733,
+      "ndcg_at_10": 1.0,
+      "brier_score": 0.1789
+    },
+    {
+      "buffer_ring": 1,
+      "model_name": "XGBoost (Full + Spatial Lag)",
+      "mean_train_dropped": 20.8,
+      "roc_auc": 0.7615,
+      "pr_auc": 0.8301,
+      "ndcg_at_10": 0.7917,
+      "brier_score": 0.1889
+    },
+    {
+      "buffer_ring": 2,
+      "model_name": "Logistic Regression (L2)",
+      "mean_train_dropped": 44.0,
+      "roc_auc": 0.7867,
+      "pr_auc": 0.8702,
+      "ndcg_at_10": 1.0,
+      "brier_score": 0.1806
+    },
+    {
+      "buffer_ring": 2,
+      "model_name": "XGBoost (Full + Spatial Lag)",
+      "mean_train_dropped": 44.0,
+      "roc_auc": 0.7502,
+      "pr_auc": 0.8299,
+      "ndcg_at_10": 0.89,
+      "brier_score": 0.1931
+    }
+  ],
+  "huff_sensitivity": [
+    {
+      "beta": 1.5,
+      "mean_share": 13.5885,
+      "std_share": 10.1701,
+      "spearman_vs_2_5": 0.906215,
+      "top10_overlap_vs_2_5": 0.9
+    },
+    {
+      "beta": 2.0,
+      "mean_share": 26.162,
+      "std_share": 16.4224,
+      "spearman_vs_2_5": 0.98306,
+      "top10_overlap_vs_2_5": 1.0
+    },
+    {
+      "beta": 2.5,
+      "mean_share": 39.3739,
+      "std_share": 22.7746,
+      "spearman_vs_2_5": 1.0,
+      "top10_overlap_vs_2_5": 1.0
+    },
+    {
+      "beta": 3.0,
+      "mean_share": 48.7752,
+      "std_share": 27.7267,
+      "spearman_vs_2_5": 0.997338,
+      "top10_overlap_vs_2_5": 1.0
+    }
+  ],
+  "composite_weight_sensitivity": [
+    {
+      "w_suitability": 0.5,
+      "w_market_share": 0.5,
+      "mean_net": 50.5743,
+      "std_net": 9.9422,
+      "spearman": 0.897948,
+      "top10_overlap": 0.9
+    },
+    {
+      "w_suitability": 0.6,
+      "w_market_share": 0.4,
+      "mean_net": 53.0684,
+      "std_net": 11.5773,
+      "spearman": 1.0,
+      "top10_overlap": 1.0
+    },
+    {
+      "w_suitability": 0.7,
+      "w_market_share": 0.3,
+      "mean_net": 55.5625,
+      "std_net": 14.3297,
+      "spearman": 0.965158,
+      "top10_overlap": 0.8
+    },
+    {
+      "w_suitability": 0.8,
+      "w_market_share": 0.2,
+      "mean_net": 58.0567,
+      "std_net": 17.6851,
+      "spearman": 0.914165,
+      "top10_overlap": 0.6
+    }
+  ]
+}

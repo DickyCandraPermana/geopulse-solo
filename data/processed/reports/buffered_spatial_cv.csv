@@ -1,0 +1,7 @@
+buffer_ring,model_name,mean_train_dropped,roc_auc,pr_auc,ndcg_at_10,brier_score
+0,Logistic Regression (L2),0.0,0.7943,0.8758,1.0,0.1778
+0,XGBoost (Full + Spatial Lag),0.0,0.766,0.8286,0.6442,0.1878
+1,Logistic Regression (L2),20.8,0.7922,0.8733,1.0,0.1789
+1,XGBoost (Full + Spatial Lag),20.8,0.7615,0.8301,0.7917,0.1889
+2,Logistic Regression (L2),44.0,0.7867,0.8702,1.0,0.1806
+2,XGBoost (Full + Spatial Lag),44.0,0.7502,0.8299,0.89,0.1931

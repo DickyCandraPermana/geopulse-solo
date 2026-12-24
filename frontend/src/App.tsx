@@ -8,7 +8,9 @@ import { LandingPage } from "./components/LandingPage";
 import { ProjectsView } from "./components/ProjectsView";
 import { SoloHexMap } from "./components/SoloHexMap";
 import { TopControlBar } from "./components/TopControlBar";
+import { ToastBanner } from "./components/ui/ToastBanner";
 import { CATEGORY_UI } from "./config/brand";
+import { ENABLED_CATEGORIES } from "./config/categories";
 import {
   fetchBoundary,
   fetchCategories,
@@ -53,6 +55,7 @@ import type {
 } from "./types/geopulse";
 
 const COMPARE_STORAGE_KEY = "lokapas-compare-v1";
+const RETURN_TO_STORAGE_KEY = "lokapas-return-to";
 
 function getInitialTheme(): "light" | "dark" {
   try {
@@ -73,10 +76,38 @@ function getInitialSaved(): InspectResponse[] {
   }
 }
 
+function saveReturnTo(path: string): void {
+  if (!path.startsWith("/") || path.startsWith("/auth/magic-link")) return;
+  try {
+    sessionStorage.setItem(RETURN_TO_STORAGE_KEY, path);
+  } catch {
+    /* ignore storage restriction */
+  }
+}
+
+function consumeReturnTo(): string | null {
+  try {
+    const value = sessionStorage.getItem(RETURN_TO_STORAGE_KEY);
+    sessionStorage.removeItem(RETURN_TO_STORAGE_KEY);
+    if (value && value.startsWith("/") && !value.startsWith("//") && !value.startsWith("/auth/magic-link")) {
+      return value;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 type PendingAuthAction =
   | { type: "open_projects" }
   | { type: "save_project"; item: InspectResponse; targetProjectId?: string }
   | null;
+
+interface ToastState {
+  message: string;
+  actionLabel?: string;
+  onAction?: () => void;
+}
 
 export function App() {
   const initialRoute = useRef(
@@ -86,10 +117,17 @@ export function App() {
   const [theme, setTheme] = useState<"light" | "dark">(getInitialTheme);
   const [categories, setCategories] = useState<CategoryMetrics[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<CategoryType>(
-    initialRoute.current.category
+    ENABLED_CATEGORIES.includes(initialRoute.current.category)
+      ? initialRoute.current.category
+      : ENABLED_CATEGORIES[0]
   );
   const [riskFilter, setRiskFilter] = useState<RiskFilterType>("all");
   const [cells, setCells] = useState<HexCellSummary[]>([]);
+  const [totalCellCount, setTotalCellCount] = useState<number>(0);
+  const [loadingCells, setLoadingCells] = useState(false);
+  const [cellsError, setCellsError] = useState<string | null>(null);
+  const [cellsRetryTick, setCellsRetryTick] = useState(0);
+
   const [boundaryGeoJson, setBoundaryGeoJson] = useState<Record<string, unknown> | null>(null);
   const [roadsGeoJson, setRoadsGeoJson] = useState<Record<string, unknown> | null>(null);
 
@@ -108,6 +146,7 @@ export function App() {
 
   const [projects, setProjects] = useState<ProjectResponse[]>([]);
   const [loadingProjects, setLoadingProjects] = useState(false);
+  const [projectsError, setProjectsError] = useState<string | null>(null);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [savingToProject, setSavingToProject] = useState(false);
   const pendingAuthActionRef = useRef<PendingAuthAction>(null);
@@ -124,6 +163,7 @@ export function App() {
   );
   const [inspection, setInspection] = useState<InspectResponse | null>(null);
   const [loadingInspect, setLoadingInspect] = useState(false);
+  const [inspectError, setInspectError] = useState<string | null>(null);
 
   const [counterfactual, setCounterfactual] = useState<CounterfactualResponse | null>(null);
   const [loadingCounterfactual, setLoadingCounterfactual] = useState(false);
@@ -133,6 +173,7 @@ export function App() {
     null
   );
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [toast, setToast] = useState<ToastState | null>(null);
 
   const inspectAbortRef = useRef<AbortController | null>(null);
   const monitoringAbortRef = useRef<AbortController | null>(null);
@@ -156,13 +197,21 @@ export function App() {
     }
   }, [savedLocations]);
 
+  const syncWorkspaceUrl = useCallback((cat: CategoryType, h3Id?: string | null) => {
+    if (window.location.pathname.startsWith("/cek-lokasi")) {
+      window.history.replaceState(null, "", buildWorkspaceUrl(cat, h3Id));
+    }
+  }, []);
+
   const resetInspectionState = useCallback(() => {
     inspectAbortRef.current?.abort();
     setSelectedCellId(null);
     setInspection(null);
+    setInspectError(null);
     setCounterfactual(null);
     setArrivedFromShift(null);
-  }, []);
+    syncWorkspaceUrl(selectedCategory, null);
+  }, [selectedCategory, syncWorkspaceUrl]);
 
   useEffect(() => {
     const onPopState = () => {
@@ -171,19 +220,32 @@ export function App() {
         window.location.search
       );
       setView(next.view);
-      setSelectedCategory(next.category);
+      setSelectedCategory(
+        ENABLED_CATEGORIES.includes(next.category)
+          ? next.category
+          : ENABLED_CATEGORIES[0]
+      );
       setPendingSelectId(next.h3Id);
       if (!next.h3Id) {
-        resetInspectionState();
+        inspectAbortRef.current?.abort();
+        setSelectedCellId(null);
+        setInspection(null);
+        setInspectError(null);
+        setCounterfactual(null);
+        setArrivedFromShift(null);
       }
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, [resetInspectionState]);
+  }, []);
 
   useEffect(() => {
     fetchCategories()
-      .then(setCategories)
+      .then((list) =>
+        setCategories(
+          list.filter((item) => ENABLED_CATEGORIES.includes(item.category))
+        )
+      )
       .catch((err) => setErrorMsg(String(err)));
     fetchBoundary()
       .then((res) => setBoundaryGeoJson(res.geojson))
@@ -199,6 +261,7 @@ export function App() {
 
   const refreshProjectsList = useCallback(async (): Promise<ProjectResponse[]> => {
     setLoadingProjects(true);
+    setProjectsError(null);
     try {
       const list = await fetchProjects();
       setProjects(list);
@@ -206,7 +269,12 @@ export function App() {
         prev && list.some((p) => p.id === prev) ? prev : list[0]?.id ?? null
       );
       return list;
-    } catch {
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : "Daftar proyek belum berhasil dimuat dari server.";
+      setProjectsError(message);
       return [];
     } finally {
       setLoadingProjects(false);
@@ -260,8 +328,22 @@ export function App() {
           setUser(auth.user);
           setInitialMagicToken(null);
           await Promise.all([refreshProjectsList(), refreshMonitoringState()]);
-          window.history.replaceState(null, "", "/proyek");
-          setView("projects");
+          const savedPath = consumeReturnTo();
+          if (savedPath) {
+            const url = new URL(savedPath, window.location.origin);
+            const targetRoute = parseRouteState(url.pathname, url.search);
+            window.history.replaceState(null, "", `${url.pathname}${url.search}`);
+            if (ENABLED_CATEGORIES.includes(targetRoute.category)) {
+              setSelectedCategory(targetRoute.category);
+            }
+            if (targetRoute.h3Id) {
+              setPendingSelectId(targetRoute.h3Id);
+            }
+            setView(targetRoute.view);
+          } else {
+            window.history.replaceState(null, "", "/proyek");
+            setView("projects");
+          }
           return;
         } catch {
           if (!active) return;
@@ -293,16 +375,34 @@ export function App() {
   useEffect(() => {
     if (view !== "workspace") return;
     const ctrl = new AbortController();
-    setErrorMsg(null);
+    setLoadingCells(true);
+    setCellsError(null);
 
     fetchHexgrid(selectedCategory, riskFilter, ctrl.signal)
-      .then((res) => setCells(res.cells))
+      .then((res) => {
+        if (ctrl.signal.aborted) return;
+        setCells(res.cells);
+        if (riskFilter === "all") {
+          setTotalCellCount(res.cells.length);
+        }
+      })
       .catch((err) => {
-        if (!isMonitoringAbortError(err)) setErrorMsg(String(err));
+        if (!isMonitoringAbortError(err) && !ctrl.signal.aborted) {
+          setCellsError(
+            err instanceof Error
+              ? err.message
+              : "Data peta belum berhasil dimuat dari server."
+          );
+        }
+      })
+      .finally(() => {
+        if (!ctrl.signal.aborted) {
+          setLoadingCells(false);
+        }
       });
 
     return () => ctrl.abort();
-  }, [view, selectedCategory, riskFilter]);
+  }, [view, selectedCategory, riskFilter, cellsRetryTick]);
 
   const handleSelectCell = useCallback(
     async (
@@ -320,23 +420,37 @@ export function App() {
       setCounterfactual(null);
       setArrivedFromShift(shiftMeta);
       setLoadingInspect(true);
+      setInspectError(null);
       setErrorMsg(null);
+      syncWorkspaceUrl(cat, h3Id);
       try {
         const res = await inspectCell(h3Id, cat, ctrl.signal);
+        if (ctrl.signal.aborted) return;
         setInspection(res);
         if (shouldFly) {
           setFocusTarget({ lat: res.lat, lon: res.lon, ts: Date.now() });
         }
       } catch (err) {
-        if (!isMonitoringAbortError(err)) setErrorMsg(String(err));
+        if (!isMonitoringAbortError(err) && !ctrl.signal.aborted) {
+          setInspectError(
+            err instanceof Error
+              ? err.message
+              : "Detail lokasi belum berhasil dimuat."
+          );
+        }
       } finally {
         if (inspectAbortRef.current === ctrl) {
           setLoadingInspect(false);
         }
       }
     },
-    [selectedCategory]
+    [selectedCategory, syncWorkspaceUrl]
   );
+
+  const handleRetryInspect = useCallback(() => {
+    if (!selectedCellId) return;
+    void handleSelectCell(selectedCellId, false, selectedCategory, arrivedFromShift);
+  }, [selectedCellId, selectedCategory, arrivedFromShift, handleSelectCell]);
 
   // Auto-inspect cell when navigated with ?h3=...
   useEffect(() => {
@@ -352,13 +466,18 @@ export function App() {
       const nextCat = opts?.category ?? selectedCategory;
       window.history.pushState(null, "", buildWorkspaceUrl(nextCat, opts?.h3Id));
       if (!opts?.h3Id) {
-        resetInspectionState();
+        inspectAbortRef.current?.abort();
+        setSelectedCellId(null);
+        setInspection(null);
+        setInspectError(null);
+        setCounterfactual(null);
+        setArrivedFromShift(null);
       }
       setSelectedCategory(nextCat);
       setPendingSelectId(opts?.h3Id ?? null);
       setView("workspace");
     },
-    [selectedCategory, resetInspectionState]
+    [selectedCategory]
   );
 
   const navigateToLanding = useCallback(() => {
@@ -370,6 +489,15 @@ export function App() {
     window.history.pushState(null, "", "/proyek");
     setView("projects");
   }, []);
+
+  const openAuthModalWithReturnTo = useCallback(
+    (message: string | null, returnToPath?: string) => {
+      saveReturnTo(returnToPath ?? `${window.location.pathname}${window.location.search}`);
+      setAuthContextMsg(message);
+      setShowAuthModal(true);
+    },
+    []
+  );
 
   const performSaveToProject = useCallback(
     async (
@@ -397,6 +525,13 @@ export function App() {
           setProjects((prev) =>
             appendLocationToProjectInList(prev, project.id, addedLocation)
           );
+          setToast({
+            message: `${item.zone_name} disimpan ke proyek "${project.name}".`,
+          });
+        } else {
+          setToast({
+            message: `${item.zone_name} sudah ada di proyek "${project.name}".`,
+          });
         }
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : String(err));
@@ -415,34 +550,35 @@ export function App() {
           item,
           targetProjectId,
         };
-        setAuthContextMsg(
-          "Masuk terlebih dahulu untuk menyimpan lokasi ini ke proyek surveimu."
+        openAuthModalWithReturnTo(
+          "Masuk terlebih dahulu untuk menyimpan lokasi ini ke proyek surveimu.",
+          buildWorkspaceUrl(item.category, item.h3_id)
         );
-        setShowAuthModal(true);
         return;
       }
       void performSaveToProject(item, projects, targetProjectId);
     },
-    [user, projects, performSaveToProject]
+    [user, projects, performSaveToProject, openAuthModalWithReturnTo]
   );
 
   const handleOpenProjects = useCallback(() => {
     if (!user) {
       pendingAuthActionRef.current = { type: "open_projects" };
-      setAuthContextMsg(
-        "Masuk untuk membuka daftar proyek survei dan catatan harga sewa."
+      openAuthModalWithReturnTo(
+        "Masuk untuk membuka daftar proyek survei dan catatan harga sewa.",
+        "/proyek"
       );
-      setShowAuthModal(true);
       return;
     }
     navigateToProjects();
-  }, [user, navigateToProjects]);
+  }, [user, navigateToProjects, openAuthModalWithReturnTo]);
 
   const handleAuthenticated = useCallback(
     async (authedUser: UserResponse) => {
       sessionEpochRef.current += 1;
       const pending = pendingAuthActionRef.current;
       pendingAuthActionRef.current = null;
+      consumeReturnTo();
       setUser(authedUser);
       setInitialMagicToken(null);
       const [list] = await Promise.all([
@@ -477,11 +613,13 @@ export function App() {
     await logoutSession();
     setUser(null);
     setProjects([]);
+    setProjectsError(null);
     setActiveProjectId(null);
     setMonitors([]);
     setAlerts([]);
     setAlertsError(null);
     setErrorMsg(null);
+    setToast({ message: "Kamu telah keluar. Bandingkan Cepat tetap aktif." });
   }, []);
 
   const handleAlertRead = useCallback((updatedAlert: RadarAlertResponse) => {
@@ -570,6 +708,19 @@ export function App() {
     });
   }, []);
 
+  const handleClearCompareWithUndo = useCallback(() => {
+    setSavedLocations((prev) => {
+      if (prev.length === 0) return prev;
+      const snapshot = [...prev];
+      setToast({
+        message: `${snapshot.length} kandidat perbandingan dikosongkan.`,
+        actionLabel: "Urungkan",
+        onAction: () => setSavedLocations(snapshot),
+      });
+      return [];
+    });
+  }, []);
+
   const handleSelectSearchResult = useCallback(
     (item: SearchResultItem) => {
       void handleSelectCell(item.h3_id, true);
@@ -584,6 +735,11 @@ export function App() {
       )
   );
 
+  const fallbackTotalCount =
+    totalCellCount > 0
+      ? totalCellCount
+      : categories.find((c) => c.category === selectedCategory)?.n_cells ?? cells.length;
+
   return (
     <>
       {view === "landing" ? (
@@ -593,6 +749,10 @@ export function App() {
           categories={categories}
           onOpenWorkspace={navigateToWorkspace}
           onOpenDataModal={() => setShowBenchmarks(true)}
+          user={user}
+          projectCount={projects.length}
+          onOpenProjects={handleOpenProjects}
+          onOpenAuth={() => openAuthModalWithReturnTo(null)}
         />
       ) : view === "projects" ? (
         <ProjectsView
@@ -602,6 +762,9 @@ export function App() {
           authChecking={authChecking}
           projects={projects}
           loadingProjects={loadingProjects}
+          projectsError={projectsError}
+          monitors={monitors}
+          onOpenBenchmarks={() => setShowBenchmarks(true)}
           activeProjectId={activeProjectId}
           onSelectProject={setActiveProjectId}
           onProjectsChange={setProjects}
@@ -610,10 +773,7 @@ export function App() {
           }}
           localCompareItems={savedLocations}
           onClearLocalCompare={(remaining) => setSavedLocations(remaining ?? [])}
-          onOpenAuth={() => {
-            setAuthContextMsg(null);
-            setShowAuthModal(true);
-          }}
+          onOpenAuth={() => openAuthModalWithReturnTo(null, "/proyek")}
           onLogout={handleLogout}
           onGoHome={navigateToLanding}
           onOpenWorkspace={navigateToWorkspace}
@@ -632,14 +792,20 @@ export function App() {
           onDismissJumpError={() => setErrorMsg(null)}
         />
       ) : (
-        <div className="flex h-screen w-screen flex-col overflow-hidden bg-stone-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+        <div className="flex h-dvh w-screen flex-col overflow-hidden bg-canvas text-fg">
           <TopControlBar
             categories={categories}
             selectedCategory={selectedCategory}
             onSelectCategory={(cat) => {
               setPendingSelectId(null);
-              resetInspectionState();
+              inspectAbortRef.current?.abort();
+              setSelectedCellId(null);
+              setInspection(null);
+              setInspectError(null);
+              setCounterfactual(null);
+              setArrivedFromShift(null);
               setSelectedCategory(cat);
+              syncWorkspaceUrl(cat, null);
             }}
             theme={theme}
             onToggleTheme={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
@@ -647,9 +813,11 @@ export function App() {
             onGoHome={navigateToLanding}
             onSelectSearchResult={handleSelectSearchResult}
             cellCount={cells.length}
+            totalCellCount={fallbackTotalCount}
             user={user}
             projectCount={projects.length}
             onOpenProjects={handleOpenProjects}
+            onOpenAuth={() => openAuthModalWithReturnTo(null)}
             onLogout={handleLogout}
             alerts={alerts}
             loadingAlerts={loadingAlerts}
@@ -666,10 +834,10 @@ export function App() {
           {errorMsg && (
             <div
               role="alert"
-              className="z-10 flex items-center justify-between gap-2 border-b border-rose-200 bg-rose-50 px-4 py-2 text-xs text-rose-700 dark:border-rose-800 dark:bg-rose-950/90 dark:text-rose-200"
+              className="z-10 flex items-center justify-between gap-2 border-b border-status-danger/30 bg-status-danger-soft px-4 py-2 text-[13px] text-status-danger"
             >
               <div className="flex min-w-0 items-center gap-2">
-                <AlertCircle className="h-4 w-4 shrink-0 text-rose-500 dark:text-rose-400" />
+                <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
                 <span className="truncate">{errorMsg}</span>
               </div>
               <button
@@ -682,10 +850,14 @@ export function App() {
             </div>
           )}
 
-          <main className="relative flex flex-1 min-h-0 overflow-hidden">
+          <main className="relative flex min-h-0 flex-1 overflow-hidden">
             <SoloHexMap
               theme={theme}
               cells={cells}
+              loadingCells={loadingCells}
+              cellsError={cellsError}
+              onRetryCells={() => setCellsRetryTick((t) => t + 1)}
+              totalCellCount={fallbackTotalCount}
               selectedCellId={selectedCellId}
               onSelectCell={(id) => handleSelectCell(id, false)}
               riskFilter={riskFilter}
@@ -704,17 +876,22 @@ export function App() {
               focusTarget={focusTarget}
               savedCount={savedLocations.length}
               onOpenCompare={() => setShowCompare(true)}
-              onClearSaved={() => setSavedLocations([])}
+              onClearSaved={handleClearCompareWithUndo}
             />
 
             <InspectorDrawer
               inspection={inspection}
               loadingInspect={loadingInspect}
+              inspectError={inspectError}
+              onRetryInspect={handleRetryInspect}
+              selectedCategory={selectedCategory}
               counterfactual={counterfactual}
               loadingCounterfactual={loadingCounterfactual}
               arrivedFromShift={arrivedFromShift}
               onRunCounterfactual={handleRunCounterfactual}
-              onJumpToCell={(id, shiftMeta) => handleSelectCell(id, true, undefined, shiftMeta ?? null)}
+              onJumpToCell={(id, shiftMeta) =>
+                handleSelectCell(id, true, undefined, shiftMeta ?? null)
+              }
               onFocusPoint={(lat, lon) => setFocusTarget({ lat, lon, ts: Date.now() })}
               onDemoHighestRisk={handleDemoHighestRisk}
               onDemoBestOpportunity={handleDemoBestOpportunity}
@@ -744,10 +921,11 @@ export function App() {
             prev.filter((s) => !(s.h3_id === h3Id && s.category === cat))
           )
         }
-        onClear={() => setSavedLocations([])}
+        onClear={handleClearCompareWithUndo}
         onJumpTo={(h3Id, cat) => {
           navigateToWorkspace({ category: cat, h3Id });
         }}
+        onOpenProjects={handleOpenProjects}
       />
 
       <BenchmarkModal
@@ -764,6 +942,13 @@ export function App() {
         onAuthenticated={handleAuthenticated}
         contextMessage={authContextMsg}
         initialMagicToken={initialMagicToken}
+      />
+
+      <ToastBanner
+        message={toast?.message ?? null}
+        actionLabel={toast?.actionLabel}
+        onAction={toast?.onAction}
+        onDismiss={() => setToast(null)}
       />
     </>
   );

@@ -6,75 +6,122 @@ interface Props {
   baseValue?: number;
 }
 
-export function ShapWaterfallChart({ items }: Props) {
+function sigmoid(z: number): number {
+  return 1 / (1 + Math.exp(-z));
+}
+
+export function ShapWaterfallChart({ items, baseValue }: Props) {
   const topItems = items.slice(0, 7);
-  const maxAbs = Math.max(0.1, ...topItems.map((d) => Math.abs(d.shap_value)));
+  const hasCalibratedBase =
+    typeof baseValue === "number" && Number.isFinite(baseValue);
+  const effectiveBase = hasCalibratedBase ? baseValue : 0;
+  const baseProb = sigmoid(effectiveBase);
+  const baseScorePts = Math.round(baseProb * 100);
+
+  // Convert each log-odds SHAP contribution into approximate score points around baseValue.
+  const rows = topItems.map((item) => {
+    const pointDelta = (sigmoid(effectiveBase + item.shap_value) - baseProb) * 100;
+    return { item, pointDelta };
+  });
+
+  const maxAbsDelta = Math.max(
+    1,
+    ...rows.map((r) => Math.abs(r.pointDelta))
+  );
+  const netShownDelta = rows.reduce((sum, r) => sum + r.pointDelta, 0);
 
   return (
-    <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs dark:border-slate-800 dark:bg-slate-900/70">
-      <div className="mb-3 flex items-start justify-between gap-2">
+    <section
+      aria-labelledby="shap-waterfall-heading"
+      className="space-y-3 border-t border-line pt-4"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
-          <h4 className="text-xs font-bold text-slate-900 dark:text-slate-100">
-            Kenapa Skor Lokasi Ini Segini?
-          </h4>
-          <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-            Faktor yang mendukung keramaian dan hal yang menahan skor area ini
+          <h3 id="shap-waterfall-heading" className="text-[13px] font-bold text-fg">
+            Faktor Penentu Skor Area
+          </h3>
+          <p className="mt-0.5 text-xs text-fg-secondary">
+            Perbandingan terhadap skor dasar rata-rata Solo ({baseScorePts}/100)
           </p>
         </div>
-        <div className="flex shrink-0 items-center gap-2.5 text-[10px] font-medium text-slate-500 dark:text-slate-400">
-          <span className="flex items-center gap-1">
-            <span className="h-2 w-2 rounded-full bg-emerald-500" /> Poin Plus
+        <div className="flex shrink-0 items-center gap-3 text-xs text-fg-muted">
+          <span className="inline-flex items-center gap-1">
+            <span className="h-2 w-2 rounded-full bg-status-safe" aria-hidden="true" />
+            Mendorong
           </span>
-          <span className="flex items-center gap-1">
-            <span className="h-2 w-2 rounded-full bg-rose-500" /> Waspada
+          <span className="inline-flex items-center gap-1">
+            <span className="h-2 w-2 rounded-full bg-status-danger" aria-hidden="true" />
+            Menahan
           </span>
         </div>
       </div>
 
+      {/* Calibrated baseline summary */}
+      <div className="flex items-center justify-between border-y border-line py-2 text-xs tabular-nums">
+        <span className="text-fg-secondary">
+          Dasar Solo:{" "}
+          <strong className="text-fg">{baseScorePts} poin</strong>
+        </span>
+        <span className="text-fg-secondary">
+          Total 7 faktor:{" "}
+          <strong
+            className={
+              netShownDelta >= 0 ? "text-status-safe" : "text-status-danger"
+            }
+          >
+            {netShownDelta >= 0 ? "+" : ""}
+            {netShownDelta.toFixed(1).replace(".", ",")} poin
+          </strong>
+        </span>
+      </div>
+
+      {/* Diverging bars with clear zero axis */}
       <div className="space-y-2.5">
-        {topItems.map((item) => {
-          const pct = Math.min(100, (Math.abs(item.shap_value) / maxAbs) * 100);
-          const isPos = item.shap_value >= 0;
+        {rows.map(({ item, pointDelta }) => {
+          const pct = Math.min(100, (Math.abs(pointDelta) / maxAbsDelta) * 100);
+          const isPos = pointDelta >= 0;
           const label = HUMAN_FEATURE_LABELS[item.feature] ?? item.label;
           const valueStr = formatHumanFeatureValue(item.feature, item.value);
-          const impactTag = isPos
-            ? Math.abs(item.shap_value) >= maxAbs * 0.6
-              ? "+Kuat"
-              : "+Positif"
-            : "-Menahan";
+          const deltaStr = `${isPos ? "+" : ""}${pointDelta
+            .toFixed(1)
+            .replace(".", ",")} poin`;
+          const ariaLabel = `${label}, nilai ${valueStr}, ${
+            isPos ? "mendorong skor sebesar" : "menahan skor sebesar"
+          } ${deltaStr} dari skor dasar Solo ${baseScorePts} (SHAP mentah ${item.shap_value.toFixed(3)})`;
 
           return (
-            <div key={item.feature} className="space-y-1">
-              <div className="flex items-center justify-between gap-2 text-[11px]">
-                <span className="truncate font-medium text-slate-700 dark:text-slate-200" title={label}>
+            <div key={item.feature} className="space-y-1" aria-label={ariaLabel} role="group">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="truncate font-medium text-fg" title={label}>
                   {label}
                 </span>
-                <span className="flex shrink-0 items-center gap-1.5 tabular-nums">
-                  <span className="text-slate-500 dark:text-slate-400">{valueStr}</span>
+                <span className="flex shrink-0 items-center gap-2 tabular-nums">
+                  <span className="text-fg-muted">{valueStr}</span>
                   <span
-                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
-                      isPos
-                        ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300"
-                        : "bg-rose-50 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300"
+                    className={`min-w-[54px] text-right font-semibold ${
+                      isPos ? "text-status-safe" : "text-status-danger"
                     }`}
                   >
-                    {impactTag}
+                    {deltaStr}
                   </span>
                 </span>
               </div>
-              <div className="grid grid-cols-2 gap-1 h-2 rounded-full bg-slate-100 p-[1px] dark:bg-slate-950/90">
-                <div className="flex justify-end overflow-hidden rounded-l-full">
+              <div
+                className="relative grid h-2.5 grid-cols-2 rounded-full bg-elevated"
+                aria-hidden="true"
+              >
+                <div className="flex justify-end overflow-hidden rounded-l-full pr-[1px]">
                   {!isPos && (
                     <div
-                      className="h-full rounded-l-full bg-rose-500/90 transition-all"
+                      className="h-full rounded-l-full bg-status-danger"
                       style={{ width: `${pct}%` }}
                     />
                   )}
                 </div>
-                <div className="flex justify-start overflow-hidden rounded-r-full">
+                <div className="flex justify-start overflow-hidden rounded-r-full border-l border-fg-muted/60 pl-[1px]">
                   {isPos && (
                     <div
-                      className="h-full rounded-r-full bg-emerald-500/90 transition-all dark:bg-emerald-400/90"
+                      className="h-full rounded-r-full bg-status-safe"
                       style={{ width: `${pct}%` }}
                     />
                   )}
@@ -84,6 +131,12 @@ export function ShapWaterfallChart({ items }: Props) {
           );
         })}
       </div>
-    </div>
+
+      <div className="flex items-center justify-between text-xs text-fg-muted">
+        <span>Menahan skor</span>
+        <span className="font-mono">0</span>
+        <span>Mendorong ramai</span>
+      </div>
+    </section>
   );
 }

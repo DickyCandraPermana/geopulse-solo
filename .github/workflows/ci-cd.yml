@@ -46,10 +46,11 @@ jobs:
           cache: pnpm
           cache-dependency-path: frontend/pnpm-lock.yaml
 
-      - name: Install & build frontend
+      - name: Install, test, and build frontend
         working-directory: frontend
         run: |
           pnpm install --frozen-lockfile
+          pnpm test
           pnpm run build
 
   deploy:

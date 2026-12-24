@@ -22,6 +22,11 @@ def _build_multi_snapshot_duckdb(db_path) -> tuple[str, float, float]:
 
     con = duckdb.connect(str(db_path))
     try:
+        # [INVARIANT] Clear copied snapshot tables so synthetic 2026-11-18 / 2026-12-15
+        # fixtures are never shadowed by newer snapshots present in main_module.DB_PATH.
+        for table in ("poi_snapshots", "cell_snapshots", "snapshots"):
+            con.execute(f"DROP TABLE IF EXISTS {table}")
+
         row = con.execute(
             """
             SELECT c.h3_id, c.lat, c.lon

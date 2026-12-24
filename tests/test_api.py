@@ -128,7 +128,7 @@ def test_counterfactual_optimal_low_risk_cell_stops_loop():
 def test_benchmarks_boundary_and_404_contracts():
     bm = client.get("/api/v1/benchmarks?category=laundry")
     assert bm.status_code == 200
-    assert len(bm.json()) == 7
+    assert len(bm.json()) == 8
 
     bnd = client.get("/api/v1/boundary")
     assert bnd.status_code == 200

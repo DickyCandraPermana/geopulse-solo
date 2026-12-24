@@ -532,6 +532,95 @@ def fetch_or_load_pemkot_surakarta() -> tuple[pd.DataFrame, pd.DataFrame, pd.Dat
     return df_rdtr, df_infra, df_roads_off, df_perwali
 
 
+def fill_missing_admin_from_nearest(cells: pd.DataFrame, df_rdtr: pd.DataFrame) -> pd.DataFrame:
+    """Fill blank kelurahan_name/kecamatan_name using nearest valid RDTR polygon."""
+    out = cells.copy()
+    out["kelurahan_name"] = out["kelurahan_name"].fillna("").astype(str)
+    out["kecamatan_name"] = out["kecamatan_name"].fillna("").astype(str)
+
+    missing_mask = (out["kelurahan_name"].str.strip() == "") | (out["kecamatan_name"].str.strip() == "")
+    if not missing_mask.any():
+        return out
+
+    valid_rdtr = df_rdtr.copy()
+    valid_rdtr["kelurahan"] = valid_rdtr["kelurahan"].fillna("").astype(str)
+    valid_rdtr["kecamatan"] = valid_rdtr["kecamatan"].fillna("").astype(str)
+    valid_rdtr = valid_rdtr[
+        (valid_rdtr["kelurahan"].str.strip() != "") & (valid_rdtr["kecamatan"].str.strip() != "")
+    ].reset_index(drop=True)
+    if len(valid_rdtr) == 0:
+        return out
+
+    missing_df = out.loc[missing_mask, ["h3_id", "lat", "lon"]].copy()
+    con = duckdb.connect()
+    try:
+        try:
+            con.execute("LOAD spatial; SET geometry_always_xy = true;")
+        except Exception:
+            con.execute("INSTALL spatial; LOAD spatial; SET geometry_always_xy = true;")
+        con.register("missing_cells", missing_df)
+        con.register("rdtr_valid", valid_rdtr[["kelurahan", "kecamatan", "geom_json"]])
+        nearest = con.execute(
+            """
+            WITH m AS (
+                SELECT h3_id, ST_Point(lon, lat) AS pt
+                FROM missing_cells
+            ),
+            r AS (
+                SELECT kelurahan, kecamatan, ST_MakeValid(ST_GeomFromGeoJSON(geom_json)) AS g
+                FROM rdtr_valid
+            ),
+            d AS (
+                SELECT
+                    m.h3_id,
+                    r.kelurahan,
+                    r.kecamatan,
+                    ST_Distance(m.pt, r.g) AS dist
+                FROM m
+                CROSS JOIN r
+                WHERE r.g IS NOT NULL AND NOT ST_IsEmpty(r.g)
+            ),
+            ranked AS (
+                SELECT
+                    h3_id,
+                    kelurahan,
+                    kecamatan,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY h3_id
+                        ORDER BY dist ASC, kelurahan ASC, kecamatan ASC
+                    ) AS rn
+                FROM d
+            )
+            SELECT
+                h3_id,
+                kelurahan AS nearest_kel,
+                kecamatan AS nearest_kec
+            FROM ranked
+            WHERE rn = 1
+            """
+        ).df()
+    finally:
+        con.close()
+
+    kel_map = dict(zip(nearest["h3_id"], nearest["nearest_kel"]))
+    kec_map = dict(zip(nearest["h3_id"], nearest["nearest_kec"]))
+    fixed_count = 0
+    for idx in out.index[missing_mask]:
+        h_id = str(out.at[idx, "h3_id"])
+        changed = False
+        if out.at[idx, "kelurahan_name"].strip() == "" and h_id in kel_map:
+            out.at[idx, "kelurahan_name"] = str(kel_map[h_id])
+            changed = True
+        if out.at[idx, "kecamatan_name"].strip() == "" and h_id in kec_map:
+            out.at[idx, "kecamatan_name"] = str(kec_map[h_id])
+            changed = True
+        if changed:
+            fixed_count += 1
+    if fixed_count > 0:
+        print(f"[ETL] Filled missing kelurahan/kecamatan from nearest RDTR polygon for {fixed_count} cell(s).")
+    return out
+
+
 def enrich_cells_with_pemkot_surakarta(cells: pd.DataFrame, df_places: pd.DataFrame) -> pd.DataFrame:
     """Attach official Pemkot Surakarta RDTR land-use shares, BST stops, PPK distance, and Perwali 24/2024 zone tier."""
     df_rdtr, df_infra, df_roads_off, df_perwali = fetch_or_load_pemkot_surakarta()
@@ -611,6 +700,7 @@ def enrich_cells_with_pemkot_surakarta(cells: pd.DataFrame, df_places: pd.DataFr
         cells[col] = cells[col].fillna(0.0).round(4)
     cells["kelurahan_name"] = cells["kelurahan_name"].fillna("").astype(str)
     cells["kecamatan_name"] = cells["kecamatan_name"].fillna("").astype(str)
+    cells = fill_missing_admin_from_nearest(cells, df_rdtr)
 
     # 2. Distance to nearest official RDTR PPK/Sub-PPK + Halte BST count within 500 m
     cell_rad = np.radians(cells[["lat", "lon"]].to_numpy())
@@ -1786,6 +1876,21 @@ def _run_cv_with_exact_oof_shap(
     return oof_preds, oof_shap, oof_base
 
 
+def build_wp_viirs_ablation_frame(core: pd.DataFrame) -> pd.DataFrame:
+    """Build exogenous feature matrix for Scenario 8 (WorldPop 2025 + VIIRS 2025 ablation)."""
+    cols = [
+        "wp_pop_2025" if col == "est_population" else col
+        for col in SUITABILITY_FEATURES
+    ] + ["wp_youth_share", "viirs_ntl_2025"]
+    out = pd.DataFrame(index=core.index)
+    for col in cols:
+        if col in core.columns:
+            out[col] = pd.to_numeric(core[col], errors="coerce").fillna(0.0).astype(float)
+        else:
+            out[col] = 0.0
+    return out
+
+
 def compute_category_predictions(
     cells: pd.DataFrame, category: str
 ) -> tuple[pd.DataFrame, dict, list[dict]]:
@@ -2000,7 +2105,7 @@ def compute_category_predictions(
         for i in range(n)
     ]
 
-    # 7-model Comparison & Feature Ablation Benchmarks on the exact same 5 spatial folds
+    # 8-model Comparison & Feature Ablation Benchmarks on the exact same 5 spatial folds
     benchmark_specs = [
         (
             "Random Forest",
@@ -2048,6 +2153,20 @@ def compute_category_predictions(
             "model_name": "XGBoost (Full + Spatial Lag)",
             "feature_set": "full",
             **xgb_full_eval,
+        }
+    )
+
+    maker_by_name = {cname: cmaker for cname, cmaker, _ in candidate_specs}
+    champion_maker = maker_by_name[champion_name]
+    X_wp_viirs = build_wp_viirs_ablation_frame(core)
+    wp_viirs_oof = _run_spatial_cv_generic(X_wp_viirs, y, folds, champion_maker)
+    wp_viirs_eval = _eval_metrics(y, wp_viirs_oof, W)
+    benchmarks.append(
+        {
+            "category": category,
+            "model_name": "Ablasi WorldPop 2025 + VIIRS 2025",
+            "feature_set": "full_wp_viirs",
+            **wp_viirs_eval,
         }
     )
 
