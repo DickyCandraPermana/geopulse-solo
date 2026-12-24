@@ -10,7 +10,12 @@ import duckdb
 
 import pandas as pd
 
-from pipelines.build_duckdb_store import SUITABILITY_FEATURES, classify_poi
+from pipelines.build_duckdb_store import (
+    SUITABILITY_FEATURES,
+    build_wp_viirs_ablation_frame,
+    classify_poi,
+    fill_missing_admin_from_nearest,
+)
 
 DB_PATH = Path(__file__).resolve().parent.parent / "data" / "processed" / "geopulse_solo.duckdb"
 
@@ -97,7 +102,7 @@ def test_benchmarks_table_complete():
         ).fetchall()
     assert len(rows) == 3
     for cat, cnt, min_auc, max_auc in rows:
-        assert cnt == 7, f"Expected 7 benchmark models for {cat}, got {cnt}"
+        assert cnt == 8, f"Expected 8 benchmark models for {cat}, got {cnt}"
         assert 0.50 <= float(min_auc) <= float(max_auc) <= 1.0
 
 
@@ -166,3 +171,140 @@ def test_multi_source_poi_fusion_populated():
     counts = {str(src): int(cnt) for src, cnt in rows}
     for required in ("overture", "osm_overpass", "foursquare_os", "pemkot_wfs"):
         assert counts.get(required, 0) > 0, f"Expected positive POI count for source '{required}', got {counts}"
+
+
+def test_fill_missing_admin_from_nearest_resolves_sliver_cells():
+    # Polygon centered near (-7.5600, 110.8560) ~100m square
+    poly_a = json.dumps(
+        {
+            "type": "Polygon",
+            "coordinates": [
+                [
+                    [110.8555, -7.5605],
+                    [110.8565, -7.5605],
+                    [110.8565, -7.5595],
+                    [110.8555, -7.5595],
+                    [110.8555, -7.5605],
+                ]
+            ],
+        }
+    )
+    poly_b = json.dumps(
+        {
+            "type": "Polygon",
+            "coordinates": [
+                [
+                    [110.8700, -7.5700],
+                    [110.8710, -7.5700],
+                    [110.8710, -7.5690],
+                    [110.8700, -7.5690],
+                    [110.8700, -7.5700],
+                ]
+            ],
+        }
+    )
+    # Also include a polygon with empty kelurahan that MUST be ignored
+    poly_empty = json.dumps(
+        {
+            "type": "Polygon",
+            "coordinates": [
+                [
+                    [110.8566, -7.5601],
+                    [110.8568, -7.5601],
+                    [110.8568, -7.5599],
+                    [110.8566, -7.5599],
+                    [110.8566, -7.5601],
+                ]
+            ],
+        }
+    )
+    df_rdtr = pd.DataFrame(
+        [
+            {"zone_group": "residential", "namobj": "A", "kecamatan": "JEBRES", "kelurahan": "JEBRES", "geom_json": poly_a},
+            {"zone_group": "commercial", "namobj": "B", "kecamatan": "PASAR KLIWON", "kelurahan": "KEDUNG LUMBU", "geom_json": poly_b},
+            {"zone_group": "residential", "namobj": "EMPTY", "kecamatan": "", "kelurahan": "", "geom_json": poly_empty},
+        ]
+    )
+    cells = pd.DataFrame(
+        [
+            {
+                "h3_id": "cell_ok",
+                "lat": -7.5695,
+                "lon": 110.8705,
+                "kelurahan_name": "KEDUNG LUMBU",
+                "kecamatan_name": "PASAR KLIWON",
+            },
+            {
+                "h3_id": "cell_sliver",
+                "lat": -7.5600,
+                "lon": 110.85695,  # ~50 m east of poly_a outside polygon
+                "kelurahan_name": "",
+                "kecamatan_name": "",
+            },
+        ]
+    )
+    filled = fill_missing_admin_from_nearest(cells, df_rdtr)
+    by_id = filled.set_index("h3_id")
+    assert by_id.loc["cell_ok", "kelurahan_name"] == "KEDUNG LUMBU"
+    assert by_id.loc["cell_ok", "kecamatan_name"] == "PASAR KLIWON"
+    assert by_id.loc["cell_sliver", "kelurahan_name"] == "JEBRES"
+    assert by_id.loc["cell_sliver", "kecamatan_name"] == "JEBRES"
+
+
+def test_all_core_cells_have_non_empty_kelurahan_and_kecamatan():
+    with duckdb.connect(str(DB_PATH), read_only=True) as con:
+        total, blank_cnt = con.execute(
+            """
+            SELECT
+                COUNT(*),
+                SUM(
+                    CASE
+                        WHEN TRIM(COALESCE(kelurahan_name, '')) = ''
+                          OR TRIM(COALESCE(kecamatan_name, '')) = ''
+                        THEN 1 ELSE 0
+                    END
+                )
+            FROM h3_cells
+            """
+        ).fetchone()
+    assert int(total) == 469, f"Expected 469 core cells, got {total}"
+    assert int(blank_cnt) == 0, f"Expected 0 blank kelurahan/kecamatan cells, got {blank_cnt}"
+
+
+def test_build_wp_viirs_ablation_frame_is_leak_free():
+    row = {feat: 1.5 for feat in SUITABILITY_FEATURES}
+    row["wp_pop_2025"] = 1234.5
+    row["wp_youth_share"] = 0.31
+    row["viirs_ntl_2025"] = 22.4
+    core = pd.DataFrame([row])
+
+    X_ab = build_wp_viirs_ablation_frame(core)
+    assert "est_population" not in X_ab.columns
+    assert "wp_pop_2025" in X_ab.columns
+    assert "wp_youth_share" in X_ab.columns
+    assert "viirs_ntl_2025" in X_ab.columns
+    assert len(X_ab.columns) == len(SUITABILITY_FEATURES) + 2
+    assert not X_ab.isna().any().any()
+
+    forbidden = ("target_count", "huff_comp", "comp_count", "supply_demand")
+    for col in X_ab.columns:
+        for bad in forbidden:
+            assert bad not in col, f"Target-derived leakage feature '{col}' found in ablation frame!"
+
+
+def test_model_benchmarks_includes_scenario_8_and_snapshot_tables():
+    with duckdb.connect(str(DB_PATH), read_only=True) as con:
+        bm_rows = con.execute(
+            "SELECT model_name, feature_set FROM model_benchmarks WHERE category = 'coffee_shop'"
+        ).fetchall()
+        assert len(bm_rows) == 8, f"Expected 8 coffee_shop benchmark rows, got {len(bm_rows)}"
+        assert any(
+            fs == "full_wp_viirs" and mn == "Ablasi WorldPop 2025 + VIIRS 2025"
+            for mn, fs in bm_rows
+        ), f"Scenario 8 missing from coffee_shop benchmarks: {bm_rows}"
+
+        tables = {r[0] for r in con.execute("SHOW TABLES").fetchall()}
+        for tbl in ("snapshots", "cell_snapshots", "poi_snapshots"):
+            assert tbl in tables, f"Missing table {tbl} in {DB_PATH}"
+            cnt = int(con.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0])
+            assert cnt > 0, f"Expected non-empty table {tbl}, got 0 rows"
